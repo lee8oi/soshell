@@ -3,3 +3,7 @@ key.pem
 soshell
 soshell.exe
 *~
+data/
+*.pre-protocol*
+AGENTS.md
+sessions/

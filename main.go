@@ -2,173 +2,112 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-//
+// Command soshell is a web-based chat console served as a leeforest
+// gateway child app: it listens on plain HTTP at 127.0.0.1:<port>,
+// with TLS, subdomain routing, and process supervision handled by
+// the gateway.
 package main
 
 import (
+	"context"
+	_ "embed"
+	"errors"
 	"flag"
-	"fmt"
-	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
-	"regexp"
-	"text/template"
+	"path/filepath"
+	"syscall"
+	"time"
 
-	"github.com/gorilla/mux"
-	"github.com/gorilla/websocket"
+	"github.com/lee8oi/soshell/internal/core"
 )
 
-const SEP = string(os.PathSeparator)
-
-var (
-	httpPort    = flag.String("http", "80", "http service address")
-	httpsPort   = flag.String("https", "443", "https service address")
-	hostname    = flag.String("host", "localhost", "domain or host name")
-	dbpath      = flag.String("dbpath", "database", "database path")
-	certFile    = flag.String("cert", "cert.pem", "SSL certificate file")
-	keyFile     = flag.String("key", "key.pem", "SSL key file")
-	public      = flag.String("public", "public", "public web directory")
-	clientTempl *template.Template
-)
-
-// isTLS checks for TLS and returns true if handshake is complete or false if not.
-func isTLS(r *http.Request) bool {
-	if r.TLS != nil && r.TLS.HandshakeComplete {
-		return true
-	}
-	return false
-}
-
-// getArgs splits a slice of bytes into a slice of string arguments.
-// Anything in '', "", or `` are consider a single argument (including spaces).
-func getArgs(b []byte) (s []string) {
-	re := regexp.MustCompile("`([\\S\\s]*)`|('([\\S \\t\\r]*)'|\"([\\S ]*)\"|\\S+)")
-	args := re.FindAllSubmatch(b, -1)
-	for _, val := range args {
-		s = append(s, string(val[0]))
-	}
-	return
-}
-
-// serveWs serves the websocket and starts the listener on successful connection.
-func serveWs(w http.ResponseWriter, r *http.Request) {
-	if r.Method != "GET" {
-		http.Error(w, "Method not allowed", 405)
-		return
-	}
-	if r.Header.Get("Origin") != "https://"+r.Host {
-		http.Error(w, "Origin not allowed", 403)
-		return
-	}
-	ws, err := websocket.Upgrade(w, r, nil, 1024, 1024)
-	if _, ok := err.(websocket.HandshakeError); ok {
-		http.Error(w, "Not a websocket handshake", 400)
-		return
-	} else if err != nil {
-		log.Println(err)
-		return
-	}
-	defer ws.Close()
-	var c = client{ws: ws, address: ws.RemoteAddr().String(),
-		user: user{Name: guestName()}, command: &sysCommands}
-	log.Println(c.address, r.URL, "connected")
-	c.innerHTML("#status-box", "<b>"+c.user.Name+"</b>")
-	e := c.listener()
-	if e != nil && e != io.EOF {
-		log.Println(e)
-	}
-	c.user.logout()
-	log.Println(c.address, "disconnected")
-}
-
-// serveClient is the handler that serves the client html on initial connection.
-func serveClient(w http.ResponseWriter, r *http.Request) {
-	log.Println(r.RemoteAddr, r.Referer(), r.URL, "connecting")
-	if r.URL.Path != "/" {
-		http.Error(w, "Not found", 404)
-		return
-	}
-	if r.TLS == nil {
-		log.Println("redirecting")
-		getAddr := func() string {
-			if *httpsPort != ":443" {
-				return "https://" + *hostname + ":" + *httpsPort
-			} else {
-				return "https://" + *hostname
-			}
-		}
-		http.Redirect(w, r, getAddr(), 301)
-		return
-	}
-	if r.Method != "GET" {
-		http.Error(w, "Method nod allowed", 405)
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	type data struct {
-		SockUrl, Status string
-	}
-	sockUrl := "wss://" + *hostname + ":" + *httpsPort + "/ws"
-	clientTempl.Execute(w, data{SockUrl: sockUrl})
-}
-
-// pathExists returns true if the path exists or false if it doesn't.
-func pathExists(path string) bool {
-	if _, err := os.Stat(path); err != nil {
-		if os.IsNotExist(err) {
-			return false
-		}
-		panic(err)
-	}
-	return true
-}
-
-func init() {
-	flag.Parse()
-	dirs := map[string]os.FileMode{*public: 0755, *dbpath: 0700}
-	for path, perm := range dirs {
-		if pathExists(path) {
-			err := os.Chmod(path, perm)
-			if err != nil {
-				log.Fatal(err)
-			}
-		} else {
-			err := os.Mkdir(path, perm)
-			if err != nil {
-				log.Fatal(err)
-			}
-		}
-	}
-	clientTempl = template.Must(template.ParseFiles(*public + SEP + "client.html"))
-}
+//go:embed VERSION
+var versionFile string
 
 func main() {
-	r := mux.NewRouter()
-	r.HandleFunc("/", serveClient)
-	r.HandleFunc("/ws", serveWs)
-	https := ":" + *httpsPort
-	http.Handle("/", r)
-	http.Handle("/public/", http.StripPrefix("/public/", http.FileServer(http.Dir(*public))))
-	loadUserDB()
+	var (
+		addr        = flag.String("addr", "127.0.0.1:8082", "listen address (host:port)")
+		publicDir   = flag.String("public", "public", "static web directory")
+		dataDir     = flag.String("data", "data", "data directory (user store)")
+		origin      = flag.String("origin", "", `allowed websocket origin, e.g. "https://soshell.leeforest.dev" (empty = any, local dev only)`)
+		trustProxy  = flag.Bool("trust-proxy", false, "trust X-Forwarded-For (enable only behind the leeforest gateway)")
+		shutdownDur = flag.Duration("shutdown-grace", 4*time.Second, "graceful shutdown budget (gateway SIGKILLs at 5s)")
+	)
+	flag.Parse()
+
+	core.SetVersion(versionFile)
+	log.SetPrefix("soshell v" + core.Version + ": ")
+
+	if err := os.MkdirAll(*dataDir, 0o700); err != nil {
+		log.Fatalf("data dir: %v", err)
+	}
+	store, err := core.OpenUserStore(filepath.Join(*dataDir, "users.json"))
+	if err != nil {
+		log.Fatalf("user store: %v", err)
+	}
+
+	srvCore := &core.Server{
+		Hub:         core.NewHub(),
+		Store:       store,
+		AllowOrigin: *origin,
+		TrustProxy:  *trustProxy,
+	}
+
+	mux := http.NewServeMux()
+	mux.Handle("GET /ws", http.HandlerFunc(srvCore.ServeWS))
+	mux.HandleFunc("GET /public/", func(w http.ResponseWriter, r *http.Request) {
+		// Serve static assets without listing directories.
+		http.StripPrefix("/public/", http.FileServer(http.Dir(*publicDir))).ServeHTTP(w, r)
+	})
+	mux.HandleFunc("GET /{$}", serveIndex(publicDir))
+
+	httpSrv := &http.Server{
+		Addr:              *addr,
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	ln, err := net.Listen("tcp", *addr)
+	if err != nil {
+		log.Fatalf("listen: %v", err)
+	}
+	log.Printf("listening on http://%s (static dir %s)", ln.Addr(), *publicDir)
+
+	// Child-app lifecycle: the gateway stops us with SIGTERM, allowing
+	// at most 5s before SIGKILL. Drain inside that budget: stop
+	// accepting, close idle keep-alives, let websocket sessions wind
+	// down through their close path.
 	go func() {
-		// cert.pem is ssl.crt + *server.ca.pem
-		fmt.Println("Listening at " + "https://" + *hostname + https)
-		err := http.ListenAndServeTLS(https, *certFile, *keyFile, nil)
-		if err != nil {
-			log.Fatal("ListenAndServeTLS:", err)
+		if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("serve: %v", err)
 		}
 	}()
-	go func() {
-		err := http.ListenAndServe(":"+*httpPort, nil)
-		if err != nil {
-			log.Fatal("ListenAndServe: ", err)
-		}
-	}()
-	c := make(chan os.Signal, 1)
-	signal.Notify(c, os.Interrupt, os.Kill)
-	s := <-c
-	fmt.Printf("Caught %s signal. Shutting down.\n", s)
-	closeUserDB()
+
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
+	s := <-sig
+	log.Printf("caught %s, draining", s)
+
+	ctx, cancel := context.WithTimeout(context.Background(), *shutdownDur)
+	defer cancel()
+	if err := httpSrv.Shutdown(ctx); err != nil {
+		log.Printf("shutdown: %v (forced)", err)
+	}
+	log.Print("bye")
+}
+
+// serveIndex serves the client page, computed sockUrl included.
+func serveIndex(publicDir *string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		// The page derives its websocket URL client-side, so the same
+		// build works locally (http://localhost:8082) and behind the
+		// gateway (https://soshell.leeforest.dev) with no template
+		// gymnastics — the old wss://host:port hardcoding was an
+		// audit finding and a gateway incompatibility.
+		http.ServeFile(w, r, filepath.Join(*publicDir, "client.html"))
+	}
 }

@@ -1,25 +1,25 @@
 <!DOCTYPE html>
-<html>
-	<head>
-		<meta charset="UTF-8" />
-		<meta name="viewport" content="width=device-width, initial-scale=1">
-		<title>HELLHAWKS.NET</title>
-		{{if .SockUrl}}
-		<script>var sockUrl = "{{.SockUrl}}";</script>
-		<script src="/public/scripts.js"></script>
-		<link rel="stylesheet" type="text/css" href="/public/styles.css">
-		{{end}}
-	</head>
-	<body>
-	{{if .SockUrl}}
+<html lang="en">
+<!--
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at http://mozilla.org/MPL/2.0/.
+-->
+<head>
+	<meta charset="UTF-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>soshell</title>
+	<link rel="stylesheet" type="text/css" href="/public/styles.css">
+</head>
+<body>
 	<div id="main">
 		<div id="status-box"></div>
-		<div id="msg-list"></div>
-		<form id="input-box" onsubmit="Send(); return false">
-			<input id="msg-txt" type="text" />
-			<input type="submit" id="sendBtn" value="send"/>
+		<div id="msg-list" aria-live="polite"></div>
+		<form id="input-box" autocomplete="off">
+			<input id="msg-txt" type="text" autofocus />
+			<input type="submit" id="sendBtn" value="send" />
 		</form>
 	</div>
-	{{end}}
-	</body>
+	<script src="/public/scripts.js"></script>
+</body>
 </html>

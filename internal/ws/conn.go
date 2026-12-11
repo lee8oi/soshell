@@ -1,0 +1,282 @@
+package ws
+
+import (
+	"bufio"
+	"crypto/rand"
+	"encoding/binary"
+	"io"
+	"net"
+	"sync"
+	"time"
+)
+
+const defaultMaxMessage = 1 << 20 // 1 MiB
+
+// maxControlPayload is the RFC 6455 limit for control frame payloads.
+const maxControlPayload = 125
+
+// Conn is a server-side WebSocket connection over a hijacked TCP
+// connection. Exactly one goroutine may call ReadMessage and one
+// goroutine may write concurrently, as recommended by RFC 6455; the
+// internal write mutex additionally serializes interleaved control
+// frames, so Ping, WriteMessage and Close may be called from any
+// goroutine.
+type Conn struct {
+	conn       net.Conn
+	br         *bufio.Reader
+	maxMessage int64
+	client     bool // true when operating as client: writes masked, reads unmasked
+
+	writeMu sync.Mutex // serializes frame writes and closed flag
+	closed  bool       // guarded by writeMu
+}
+
+func newConn(nc net.Conn, br *bufio.Reader, maxMessage int64) *Conn {
+	return &Conn{conn: nc, br: br, maxMessage: maxMessage}
+}
+
+// LocalAddr returns the local network address.
+func (c *Conn) LocalAddr() net.Addr { return c.conn.LocalAddr() }
+
+// RemoteAddr returns the remote network address.
+func (c *Conn) RemoteAddr() net.Addr { return c.conn.RemoteAddr() }
+
+// SetReadDeadline sets the deadline for future Read calls and any
+// currently-blocked Read.
+func (c *Conn) SetReadDeadline(t time.Time) error {
+	return c.conn.SetReadDeadline(t)
+}
+
+// SetWriteDeadline sets the deadline for future Write calls and any
+// currently-blocked Write.
+func (c *Conn) SetWriteDeadline(t time.Time) error {
+	return c.conn.SetWriteDeadline(t)
+}
+
+// ReadMessage reads the next data message, automatically replying to
+// ping and pong control frames. Text and binary messages are
+// assembled from fragments; control frames interleaved between
+// fragments are handled per RFC 6455 §5.4.
+func (c *Conn) ReadMessage() (int, []byte, error) {
+	pendingType := -1 // opcode of the message being reassembled
+	var pending []byte
+	for {
+		final, opcode, payload, err := c.readFrame()
+		if err != nil {
+			return 0, nil, err
+		}
+		switch opcode {
+		case opPing:
+			if err := c.writeControl(opPong, payload); err != nil {
+				return 0, nil, err
+			}
+		case opPong:
+			// Unsolicited pongs are ignored; they simply clear the
+			// peer's obligation. Payload size was validated in
+			// readFrame.
+		case opClose:
+			code := uint16(1005) // "no status" placeholder
+			switch len(payload) {
+			case 0:
+				// no status body
+			case 1:
+				return 0, nil, c.protocolViolation("close frame with 1-byte payload")
+			default:
+				code = binary.BigEndian.Uint16(payload[:2])
+				if !validCloseCode(code) {
+					return 0, nil, c.protocolViolation("invalid close code")
+				}
+			}
+			// Echo the close frame, then tear down the TCP connection.
+			_ = c.closeOnce(func() ([]byte, error) {
+				body := make([]byte, 2)
+				binary.BigEndian.PutUint16(body, code)
+				return controlFrame(opClose, body), nil
+			})
+			c.conn.Close()
+			return 0, nil, CloseError{Code: code}
+		case opContinuation:
+			if pendingType == -1 {
+				return 0, nil, c.protocolViolation("continuation without initial frame")
+			}
+			pending = append(pending, payload...)
+			if int64(len(pending)) > c.maxMessage {
+				return 0, nil, c.protocolViolation("message exceeds maximum size")
+			}
+			if final {
+				return pendingType, pending, nil
+			}
+		case opText, opBinary:
+			if pendingType != -1 {
+				return 0, nil, c.protocolViolation("new data frame during fragmented message")
+			}
+			pendingType = int(opcode)
+			pending = payload
+			if int64(len(pending)) > c.maxMessage {
+				return 0, nil, c.protocolViolation("message exceeds maximum size")
+			}
+			if final {
+				return pendingType, pending, nil
+			}
+		default:
+			return 0, nil, c.protocolViolation("reserved opcode")
+		}
+	}
+}
+
+// readFrame reads one complete frame from the wire.
+func (c *Conn) readFrame() (final bool, opcode byte, payload []byte, err error) {
+	var hdr [2]byte
+	if _, err = io.ReadFull(c.br, hdr[:]); err != nil {
+		return
+	}
+	final = hdr[0]&0x80 != 0
+	opcode = hdr[0] & 0x0F
+	masked := hdr[1]&0x80 != 0
+	length := int64(hdr[1] & 0x7F)
+	switch {
+	case length == 126:
+		var ext [2]byte
+		if _, err = io.ReadFull(c.br, ext[:]); err != nil {
+			return
+		}
+		length = int64(binary.BigEndian.Uint16(ext[:]))
+	case length == 127:
+		var ext [8]byte
+		if _, err = io.ReadFull(c.br, ext[:]); err != nil {
+			return
+		}
+		length = int64(binary.BigEndian.Uint64(ext[:]))
+	}
+
+	if length > c.maxMessage {
+		err = c.protocolViolation("frame exceeds maximum size")
+		return
+	}
+	if !masked && !c.client {
+		// RFC 6455 §5.1: client-to-server frames must be masked.
+		err = c.protocolViolation("unmasked client frame")
+		return
+	}
+
+	// Control frames must be <=125 bytes and must not be fragmented.
+	if isControl(opcode) && (length > maxControlPayload || !final) {
+		err = c.protocolViolation("invalid control frame")
+		return
+	}
+
+	var mask [4]byte
+	if masked {
+		if _, err = io.ReadFull(c.br, mask[:]); err != nil {
+			return
+		}
+	}
+	payload = make([]byte, length)
+	if _, err = io.ReadFull(c.br, payload); err != nil {
+		return
+	}
+	if masked {
+		applyMask(mask, payload)
+	}
+	return
+}
+
+// WriteMessage writes a single data message as one unfragmented frame.
+func (c *Conn) WriteMessage(opcode int, data []byte) error {
+	if opcode != TextMessage && opcode != BinaryMessage {
+		return c.protocolViolation("WriteMessage: invalid opcode")
+	}
+	return c.withWrite(func() ([]byte, error) {
+		if int64(len(data)) > c.maxMessage {
+			return nil, c.protocolViolation("WriteMessage: message exceeds maximum size")
+		}
+		return dataFrame(opcode, data), nil
+	})
+}
+
+// Ping sends a ping control frame with a random nonce payload.
+func (c *Conn) Ping() error {
+	var nonce [4]byte
+	rand.Read(nonce[:])
+	return c.withWrite(func() ([]byte, error) {
+		return controlFrame(opPing, nonce[:]), nil
+	})
+}
+
+// writeControl writes a control frame; control payload limits were
+// already validated by the caller.
+func (c *Conn) writeControl(opcode byte, payload []byte) error {
+	return c.withWrite(func() ([]byte, error) {
+		return controlFrame(opcode, payload), nil
+	})
+}
+
+// CloseWithCode performs the closing handshake: sends a close frame
+// with the given status code, then closes the underlying connection.
+func (c *Conn) CloseWithCode(code uint16) error {
+	err := c.closeOnce(func() ([]byte, error) {
+		body := make([]byte, 2)
+		binary.BigEndian.PutUint16(body, code)
+		return controlFrame(opClose, body), nil
+	})
+	c.conn.Close()
+	return err
+}
+
+// Close closes the connection without a close frame.
+func (c *Conn) Close() error {
+	c.writeMu.Lock()
+	c.closed = true
+	c.writeMu.Unlock()
+	return c.conn.Close()
+}
+
+// withWrite serializes a frame write under the write mutex; it is a
+// no-op returning ErrClosed after the connection has closed.
+func (c *Conn) withWrite(build func() ([]byte, error)) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if c.closed {
+		return ErrClosed
+	}
+	frame, err := build()
+	if err != nil {
+		return err
+	}
+	_, err = c.conn.Write(frame)
+	return err
+}
+
+// closeOnce sends the frame produced by build exactly once, marking
+// the connection closed so subsequent writes return ErrClosed.
+func (c *Conn) closeOnce(build func() ([]byte, error)) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if c.closed {
+		return ErrClosed
+	}
+	c.closed = true
+	frame, err := build()
+	if err != nil {
+		return err
+	}
+	_, err = c.conn.Write(frame)
+	return err
+}
+
+// isControl reports whether opcode is a control opcode.
+func isControl(opcode byte) bool {
+	return opcode&0x8 != 0
+}
+
+// validCloseCode reports whether code may appear in a close frame
+// (RFC 6455 §7.4.1 / RFC 8311 §2).
+func validCloseCode(code uint16) bool {
+	switch code {
+	case 1000, 1001, 1002, 1003, 1007, 1008, 1009, 1010, 1011:
+		return true
+	}
+	// 1004, 1005, 1006, 1015 are reserved / never-on-the-wire codes;
+	// 3000-4999 are registered/private ranges.
+	return code >= 3000 && code <= 4999
+}

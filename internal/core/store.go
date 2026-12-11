@@ -1,0 +1,204 @@
+package core
+
+import (
+	cryptorand "crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+
+	"golang.org/x/crypto/bcrypt"
+)
+
+// userRecord is the persisted representation of a registered user.
+type userRecord struct {
+	Name  string `json:"name"`
+	Pass  []byte `json:"pass"` // bcrypt hash
+	Email string `json:"email"`
+}
+
+// diskFormat is the on-disk envelope, versioned for future migration.
+type diskFormat struct {
+	Version int          `json:"version"`
+	Users   []userRecord `json:"users"`
+}
+
+// UserStore is the stdlib-only replacement for Tiedot: an in-memory
+// map guarded by an RWMutex, persisted atomically to a JSON file.
+// The old system performed exactly three operations (insert, lookup
+// by name, read) — a map with atomic file persistence covers them
+// with zero external database machinery.
+type UserStore struct {
+	mu     sync.RWMutex
+	byName map[string]*userRecord
+	path   string
+}
+
+// nameRe is the single package-level compiled validation regexp
+// (the old code recompiled on every call).
+var nameRe = regexp.MustCompile(`^\w+$`)
+
+// emailRe approximates a usable email shape; it is deliberately not
+// fully RFC 5322 — validation is confirmed by the verification flow,
+// not the regexp.
+var emailRe = regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`)
+
+// ValidName reports whether name is acceptable as a username.
+func ValidName(name string) bool {
+	return len(name) >= 2 && len(name) <= 32 && nameRe.MatchString(name)
+}
+
+// ValidEmail reports whether email looks like an email address.
+func ValidEmail(email string) bool {
+	return emailRe.MatchString(email)
+}
+
+// OpenUserStore loads (or initializes) the store backed by path.
+func OpenUserStore(path string) (*UserStore, error) {
+	st := &UserStore{byName: map[string]*userRecord{}, path: path}
+	data, err := os.ReadFile(path)
+	switch {
+	case err == nil:
+		var disk diskFormat
+		if err := json.Unmarshal(data, &disk); err != nil {
+			return nil, fmt.Errorf("parse %s: %w", path, err)
+		}
+		if disk.Version != 1 {
+			return nil, fmt.Errorf("%s: unsupported store version %d", path, disk.Version)
+		}
+		for i := range disk.Users {
+			u := disk.Users[i]
+			st.byName[strings.ToLower(u.Name)] = &u
+		}
+	case errors.Is(err, os.ErrNotExist):
+		if err := st.persistLocked(); err != nil {
+			return nil, err
+		}
+	default:
+		return nil, err
+	}
+	return st, nil
+}
+
+// persistLocked writes the store to disk atomically (temp file +
+// rename). Caller must hold st.mu (either mode).
+func (st *UserStore) persistLocked() error {
+	users := make([]userRecord, 0, len(st.byName))
+	for _, u := range st.byName {
+		users = append(users, *u)
+	}
+	blob, err := json.MarshalIndent(diskFormat{Version: 1, Users: users}, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(st.path), ".users-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(blob); err != nil {
+		tmp.Close()
+		os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmpName)
+		return err
+	}
+	return os.Rename(tmpName, st.path)
+}
+
+// Password policy: bcrypt hashes at most the first 72 input bytes, so
+// longer passwords are rejected outright rather than silently
+// truncated; shorter than minPassLen is too weak. Length dominates
+// entropy, so complexity rules are deliberately skipped.
+const (
+	minPassLen     = 8
+	maxPassByteLen = 72
+)
+
+// ErrWeakPassword is the uniform registration failure for passwords
+// outside the length policy.
+var ErrWeakPassword = errors.New("password must be 8 to 72 bytes long")
+
+// ValidPassword reports whether pass meets the length policy.
+func ValidPassword(pass string) bool {
+	n := len(pass)
+	return n >= minPassLen && n <= maxPassByteLen
+}
+
+// Register creates a new account. Names are unique case-insensitively.
+func (st *UserStore) Register(name, pass, email string) error {
+	if !ValidName(name) {
+		return errors.New("invalid characters in name")
+	}
+	if !ValidPassword(pass) {
+		return ErrWeakPassword
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(pass), bcrypt.DefaultCost)
+	if err != nil {
+		return err
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	key := strings.ToLower(name)
+	if _, exists := st.byName[key]; exists {
+		return errors.New("user already exists")
+	}
+	st.byName[key] = &userRecord{Name: key, Pass: hash, Email: email}
+	return st.persistLocked()
+}
+
+// Login verifies credentials, returning the canonical user on
+// success. Failure is reported identically for unknown users and bad
+// passwords (no user enumeration).
+func (st *UserStore) Login(name, pass string) (*User, error) {
+	st.mu.RLock()
+	rec, ok := st.byName[strings.ToLower(name)]
+	st.mu.RUnlock()
+	if !ok {
+		// Burn comparable time to a hash comparison so timing does
+		// not reveal account existence.
+		_ = bcrypt.CompareHashAndPassword(dummyHash, []byte(pass))
+		return nil, ErrBadCredentials
+	}
+	if err := bcrypt.CompareHashAndPassword(rec.Pass, []byte(pass)); err != nil {
+		return nil, ErrBadCredentials
+	}
+	return &User{Name: rec.Name, Email: rec.Email, auth: true}, nil
+}
+
+// dummyHash is compared against when the account does not exist.
+var dummyHash = func() []byte {
+	h, _ := bcrypt.GenerateFromPassword([]byte("dummy-password-for-timing"), bcrypt.DefaultCost)
+	return h
+}()
+
+// ErrBadCredentials is the uniform login failure.
+var ErrBadCredentials = errors.New("bad username or password")
+
+// User is a runtime identity: a guest or an authenticated account.
+type User struct {
+	Name  string
+	Email string
+	auth  bool
+}
+
+// Authenticated reports whether this user has logged in.
+func (u *User) Authenticated() bool { return u.auth }
+
+// NewGuest mints a guest identity with a cryptographic-random suffix
+// (the old Perm(5) scheme allowed exactly 120 names).
+func NewGuest() *User {
+	var b [6]byte
+	if _, err := cryptorand.Read(b[:]); err != nil {
+		panic("crypto/rand failure: " + err.Error())
+	}
+	suffix := base64.RawURLEncoding.EncodeToString(b[:])
+	return &User{Name: "Guest-" + suffix}
+}

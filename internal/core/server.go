@@ -1,0 +1,401 @@
+// Package core implements soshell's application logic: the chat hub,
+// per-client sessions, the command system, and the stdlib-only user
+// store that replaces Tiedot.
+package core
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/lee8oi/soshell/internal/ws"
+)
+
+// Protocol messages are deliberately semantic (typed fields, no raw
+// HTML/CSS/DOM instructions) per the audit: the old DOM-remote-control
+// design was a standing XSS hazard.
+
+// Inbound is a decoded client -> server message.
+type Inbound struct {
+	Type string            `json:"Type"`
+	Data map[string]string `json:"Data"`
+}
+
+// Outbound is a server -> client message. Data values must be treated
+// as text and never injected as markup by the client.
+type Outbound struct {
+	Type string            `json:"Type"`
+	Data map[string]string `json:"Data"`
+}
+
+// Outbound message types.
+const (
+	MsgMessage   = "message"   // Data: {"Kind": ..., "Text": ...}
+	MsgStatus    = "status"    // Data: {"Text": ...} — connection/login state line
+	MsgPrompt    = "prompt"    // Data: {"Kind": "line"|"secure", "Text": ...}
+	MsgInfo      = "info"      // Data: key/value pairs, e.g. command output
+	MsgError     = "error"     // Data: {"Text": ...}
+	MsgClear     = "clear"     // clear the message list
+	MsgFocus     = "focus"     // Data: {"Enabled": "true"|"false"}
+	MsgLogin     = "login"     // Data: {"Name": ...}
+	MsgLogout    = "logout"    // Data: {"Name": ...}
+	MsgJoined    = "joined"    // Data: {"Room": ...}
+	MsgLeft      = "left"      // Data: {"Room": ...}
+	MsgUserJoin  = "userjoin"  // Data: {"Room": ..., "User": ...}
+	MsgUserLeave = "userleave" // Data: {"Room": ..., "User": ...}
+)
+
+// writeTimeout bounds a single outbound frame write; sized against
+// the gateway's 10s proxy WriteTimeout while still guaranteeing that
+// a stalled consumer cannot wedge the writer goroutine.
+const writeTimeout = 8 * time.Second
+
+// Keepalive cadence, sized against the leeforest gateway's 120s idle
+// timeout (gateway docs mandate heartbeats every 20-30s) and a
+// generous pong grace window.
+const (
+	pingEvery  = 25 * time.Second
+	pongWindow = 60 * time.Second
+	readWait   = pingEvery + pongWindow
+)
+
+// Session couples a websocket connection to per-user state and owns
+// the single-writer discipline: all outbound traffic flows through
+// send, consumed by one writer goroutine.
+type Session struct {
+	// send carries outbound messages; writer() is the only consumer,
+	// guaranteeing one concurrent write per connection as required by
+	// both RFC 6455 and internal/ws.
+	send chan Outbound
+	// control asks the writer goroutine to tear down the connection.
+	control chan uint16
+	conn    *ws.Conn
+
+	// user is the session identity. Owned by the reader goroutine and
+	// the command handlers that run on it (login/logout/register).
+	user *User
+
+	mu      sync.Mutex // guards the fields below
+	closed  bool
+	room    string // current room; empty when in the lobby
+	onClose func() // teardown callback, invoked once
+}
+
+// NewSession builds a session around a live connection.
+func NewSession(conn *ws.Conn, u *User) *Session {
+	return &Session{
+		send:    make(chan Outbound, 64),
+		control: make(chan uint16, 1),
+		conn:    conn,
+		user:    u,
+	}
+}
+
+// Room returns the session's current room ("" = lobby).
+func (s *Session) Room() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.room
+}
+
+// SetRoom assigns the session's room.
+func (s *Session) SetRoom(name string) {
+	s.mu.Lock()
+	s.room = name
+	s.mu.Unlock()
+}
+
+// sendEnqueue delivers m to the outbound queue without blocking the
+// caller. It reports false when the session is closed or its queue is
+// full (a slow consumer whose writer has already hit a write error
+// will be reaped by its reader's next read failure).
+func (s *Session) sendEnqueue(m Outbound) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return false
+	}
+	select {
+	case s.send <- m:
+		return true
+	default:
+		return false
+	}
+}
+
+// Convenience senders.
+
+func (s *Session) SendMessage(kind, text string) bool {
+	return s.sendEnqueue(Outbound{Type: MsgMessage, Data: map[string]string{
+		"Kind": kind, "Text": text}})
+}
+
+func (s *Session) SendStatus(text string) bool {
+	return s.sendEnqueue(Outbound{Type: MsgStatus, Data: map[string]string{"Text": text}})
+}
+
+func (s *Session) SendError(text string) bool {
+	return s.sendEnqueue(Outbound{Type: MsgError, Data: map[string]string{"Text": text}})
+}
+
+func (s *Session) SendInfo(lines map[string]string) bool {
+	return s.sendEnqueue(Outbound{Type: MsgInfo, Data: lines})
+}
+
+func (s *Session) SendPrompt(kind, text string) bool {
+	return s.sendEnqueue(Outbound{Type: MsgPrompt, Data: map[string]string{
+		"Kind": kind, "Text": text}})
+}
+
+// SendFocus asks the client to grab (or release) input focus.
+func (s *Session) SendFocus(enabled bool) bool {
+	return s.sendEnqueue(Outbound{Type: MsgFocus, Data: map[string]string{
+		"Enabled": strconv.FormatBool(enabled)}})
+}
+
+// writer drains the outbound queue and writes frames to the
+// connection. Exactly one such goroutine exists per session, making
+// it the sole writer on the socket (the audit's fatal flaw: the old
+// hub and the listener both wrote).
+func (s *Session) writer() {
+	defer s.finish()
+	for {
+		select {
+		case m := <-s.send:
+			b, err := json.Marshal(m)
+			if err != nil {
+				log.Printf("core: marshal: %v", err)
+				continue
+			}
+			if err := s.conn.SetWriteDeadline(time.Now().Add(writeTimeout)); err != nil {
+				return
+			}
+			if err := s.conn.WriteMessage(ws.TextMessage, b); err != nil {
+				return
+			}
+		case code := <-s.control:
+			_ = s.conn.CloseWithCode(code)
+			return
+		}
+	}
+}
+
+// Close requests connection teardown: the writer sends a close frame
+// and stops, then finish() releases hub membership. Safe from any
+// goroutine; only the first call proceeds.
+func (s *Session) Close(code uint16) {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.closed = true
+	s.mu.Unlock()
+	select {
+	case s.control <- code:
+	default:
+	}
+}
+
+// finish runs once when the writer goroutine exits, releasing hub
+// membership and closing the socket as a belt-and-braces measure.
+func (s *Session) finish() {
+	s.mu.Lock()
+	cb := s.onClose
+	s.onClose = nil
+	s.mu.Unlock()
+	_ = s.conn.Close()
+	if cb != nil {
+		cb()
+	}
+}
+
+// Name returns the display name of the session's user.
+func (s *Session) Name() string { return s.user.Name }
+
+// Server owns the shared infrastructure and exposes the HTTP
+// handler that upgrades and serves websocket sessions.
+type Server struct {
+	Hub   *Hub
+	Store *UserStore
+
+	// AllowOrigin, when non-empty, is the single permitted Origin for
+	// websocket upgrades (e.g. "https://soshell.leeforest.dev"). Empty
+	// allows any Origin — suitable only for local development.
+	AllowOrigin string
+
+	// TrustProxy enables trusting X-Forwarded-For from any client.
+	// Enable ONLY when running behind a trusted reverse proxy (the
+	// leeforest gateway) which sanitizes inbound XFF chains. When
+	// true, the client IP for rate limiting is taken from the
+	// rightmost XFF entry — the address the proxy actually observed.
+	// When false (direct exposure / local dev), XFF is ignored.
+	TrustProxy bool
+
+	// LoginLimiter throttles failed logins per account and per IP.
+	// Nil selects the package default (5 fails, 30s first block,
+	// doubling to 15m).
+	LoginLimiter *Limiter
+}
+
+// ServeWS upgrades the request and runs one session to completion.
+// It returns when the session ends; disconnection cleanup is handled
+// by finish() callbacks.
+func (srv *Server) ServeWS(w http.ResponseWriter, r *http.Request) {
+	if srv.AllowOrigin != "" && r.Header.Get("Origin") != srv.AllowOrigin {
+		http.Error(w, "origin not allowed", http.StatusForbidden)
+		return
+	}
+	conn, err := ws.Upgrade(w, r, 0)
+	if err != nil {
+		if he, ok := err.(ws.HandshakeError); ok {
+			log.Printf("core: websocket handshake from %s: %v", r.RemoteAddr, he)
+		}
+		return
+	}
+
+	sess := NewSession(conn, NewGuest())
+	ctx := NewCtx(sess, srv.Hub, srv.Store)
+	ctx.RemoteIP = remoteIP(r, srv.TrustProxy)
+	ctx.LoginLimiter = srv.loginLimiter()
+
+	var done sync.WaitGroup
+	done.Add(1)
+	sess.onClose = func() {
+		if room := sess.Room(); room != "" {
+			srv.Hub.Leave(sess)
+			srv.Hub.Broadcast(room, "", sess.Name()+" has disconnected.", sess)
+			srv.Hub.BroadcastTyped(room, Outbound{Type: MsgUserLeave, Data: map[string]string{
+				"Room": room, "User": sess.Name()}}, sess)
+		}
+		done.Done()
+	}
+
+	go sess.writer()
+	go ctx.Handle()
+	sess.SendFocus(true)
+
+	defer log.Printf("core: %s disconnected", conn.RemoteAddr())
+	defer sess.Close(1000)
+	defer ctx.CloseDrain()
+	log.Printf("core: %s connected", conn.RemoteAddr())
+
+	// Reader loop: all state mutation for this session happens here
+	// (plus in its command handlers), giving every field a single
+	// owning goroutine.
+	err = srv.readLoop(ctx, sess, conn)
+	if err != nil && !isNormalClose(err) {
+		log.Println("core: session end:", err)
+	}
+	done.Wait()
+}
+
+// readLoop is the single reader goroutine: it processes inbound
+// frames, maintains keepalive deadlines, and drives the prompt
+// multiplexing that Dispatch performs.
+//
+// Inbound frames are legacy-protocol text lines (the current client
+// sends bare strings); the JSON envelope below is the semantic
+// protocol the rewritten client will speak. Both are accepted here.
+func (srv *Server) readLoop(ctx *Ctx, sess *Session, conn *ws.Conn) error {
+	if err := conn.SetReadDeadline(time.Now().Add(readWait)); err != nil {
+		return err
+	}
+
+	stop := make(chan struct{})
+	defer close(stop)
+	go srv.keepalive(sess, conn, stop)
+
+	for {
+		mt, data, err := conn.ReadMessage()
+		if err != nil {
+			return err
+		}
+		if mt != ws.TextMessage {
+			continue
+		}
+		if err := conn.SetReadDeadline(time.Now().Add(readWait)); err != nil {
+			return err
+		}
+		if json.Valid(data) {
+			var in Inbound
+			if err := json.Unmarshal(data, &in); err == nil && in.Type != "" {
+				ctx.Route(in.Data["Text"])
+				continue
+			}
+		}
+		// Legacy raw-line protocol: bare text frames.
+		ctx.Route(string(data))
+	}
+}
+
+// keepalive pings the client every pingEvery so the leeforest
+// gateway's 120s idle timeout never fires, and enforces the read
+// deadline window (browser clients answer pings automatically; a
+// client that stops answering gets its session reaped by the read
+// deadline in readLoop).
+func (srv *Server) keepalive(sess *Session, conn *ws.Conn, stop <-chan struct{}) {
+	ticker := time.NewTicker(pingEvery)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+			if err := conn.Ping(); err != nil {
+				return
+			}
+		}
+	}
+}
+
+// isNormalClose reports whether err is a routine end-of-session
+// condition (peer close or a read deadline expiry), not worth logging
+// as an error.
+func isNormalClose(err error) bool {
+	var ce ws.CloseError
+	if errors.As(err, &ce) {
+		return true
+	}
+	var ne net.Error
+	if errors.As(err, &ne) {
+		return true
+	}
+	return errors.Is(err, io.EOF)
+}
+
+// remoteIP extracts the client IP for rate limiting. When
+// trustProxy is true, the rightmost X-Forwarded-For entry wins — a
+// trusted reverse proxy appends the address it actually saw, so
+// client-supplied spoof entries to its left are ignored. Otherwise
+// the socket address is used and XFF is unconditionally ignored.
+func remoteIP(r *http.Request, trustProxy bool) string {
+	if trustProxy {
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			parts := strings.Split(xff, ",")
+			// Rightmost, trimmed of whitespace and optional port.
+			entry := strings.TrimSpace(parts[len(parts)-1])
+			if entry != "" {
+				return entry
+			}
+		}
+	}
+	addr := r.RemoteAddr
+	if h, _, err := net.SplitHostPort(addr); err == nil {
+		return h
+	}
+	return addr
+}
+
+// ensure interfaces used above remain satisfied across refactors.
+var (
+	_ = strings.TrimSpace
+	_ = ws.TextMessage
+)

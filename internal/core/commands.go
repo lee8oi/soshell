@@ -1,0 +1,375 @@
+package core
+
+import (
+	"strings"
+	"sync"
+)
+
+// command couples a help description with a handler. Handlers run on
+// the session's handler goroutine (distinct from the reader) and may
+// use the prompt mechanism for interactive flows like registration.
+type command struct {
+	desc    string
+	handler func(c *Ctx, args []string)
+}
+
+// Ctx bundles what a command handler needs. Session exposes only
+// send-methods; the hub and store are shared infrastructure.
+type Ctx struct {
+	Session *Session
+	Hub     *Hub
+	Store   *UserStore
+
+	// RemoteIP identifies the connecting client for throttling.
+	RemoteIP string
+
+	// LoginLimiter throttles failed logins (per account and per IP).
+	// May be nil in tests that don't care.
+	LoginLimiter *Limiter
+
+	// work receives inbound lines to be interpreted as commands/chat.
+	work chan string
+
+	mu       sync.Mutex // guards promptCh
+	promptCh chan string
+}
+
+// NewCtx builds a context with its work queue.
+func NewCtx(sess *Session, hub *Hub, store *UserStore) *Ctx {
+	return &Ctx{
+		Session: sess,
+		Hub:     hub,
+		Store:   store,
+		work:    make(chan string, 16),
+	}
+}
+
+// Route delivers an inbound line: to an outstanding prompt if one is
+// waiting, else to the handler queue. Called by the reader goroutine.
+// The prompt channel is consumed on delivery — one prompt, one
+// answer, and no stale prompts swallowing later lines.
+func (c *Ctx) Route(line string) {
+	c.mu.Lock()
+	ch := c.promptCh
+	c.promptCh = nil
+	c.mu.Unlock()
+	if ch != nil {
+		ch <- line
+		return
+	}
+	c.work <- line
+}
+
+// Handle executes inbound lines sequentially. It is the body of the
+// session's handler goroutine, stopping when the work queue closes.
+func (c *Ctx) Handle() {
+	for line := range c.work {
+		c.Dispatch(line)
+	}
+}
+
+// CloseDrain releases prompt waiters and stops the handler goroutine.
+func (c *Ctx) CloseDrain() {
+	c.mu.Lock()
+	ch := c.promptCh
+	c.promptCh = nil
+	c.mu.Unlock()
+	if ch != nil {
+		close(ch)
+	}
+	close(c.work)
+}
+
+// Dispatch interprets one inbound line. Lines beginning with "/" are
+// commands; everything else is chat when in a room, or a hint when
+// not. Called only from the handler goroutine.
+func (c *Ctx) Dispatch(line string) {
+	args := SplitArgs(line)
+	if len(args) == 0 {
+		return
+	}
+	inRoom := c.Session.Room() != ""
+
+	if !strings.HasPrefix(args[0], "/") {
+		if inRoom {
+			// Chat: broadcast to every room member including the
+			// sender, so each client (sender included) sees the line
+			// prefixed with the sender's display name.
+			c.Hub.Broadcast(c.Session.Room(), c.Session.Name(), line, nil)
+		} else {
+			c.Session.SendInfo(map[string]string{
+				"Hint": "Type /help for available commands.",
+			})
+		}
+		return
+	}
+
+	cmdName := strings.TrimPrefix(args[0], "/")
+	table := lobbyCommands
+	if inRoom {
+		table = chatCommands
+	}
+	cmd, ok := table[strings.ToLower(cmdName)]
+	if !ok {
+		c.Session.SendError("Command not found: " + cmdName)
+		return
+	}
+	cmd.handler(c, args[1:])
+}
+
+// SplitArgs tokenizes a command line, honoring double/single/backtick
+// quoting. Unlike the old getArgs, quotes are stripped: "two words"
+// is one argument equal to "two words" (the old regex kept the quote
+// characters, breaking quoting entirely).
+func SplitArgs(line string) []string {
+	var args []string
+	var cur strings.Builder
+	var quote rune
+	flush := func() {
+		if cur.Len() > 0 {
+			args = append(args, cur.String())
+			cur.Reset()
+		}
+	}
+	for _, r := range line {
+		switch {
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			} else {
+				cur.WriteRune(r)
+			}
+		case r == '"' || r == '\'' || r == '`':
+			quote = r
+		case r == ' ' || r == '\t':
+			flush()
+		default:
+			cur.WriteRune(r)
+		}
+	}
+	flush()
+	return args
+}
+
+// helpCommand builds a help handler over a table.
+func helpCommand(table map[string]command) func(c *Ctx, args []string) {
+	return func(c *Ctx, args []string) {
+		if len(args) == 0 {
+			names := ""
+			for name := range table {
+				names += " /" + name
+			}
+			c.Session.SendInfo(map[string]string{"Commands": names})
+			return
+		}
+		cmd, ok := table[strings.ToLower(args[0])]
+		if !ok {
+			c.Session.SendError("Command not available: " + args[0])
+			return
+		}
+		c.Session.SendInfo(map[string]string{strings.ToLower(args[0]): cmd.desc})
+	}
+}
+
+// chatCommands are available while connected to a room. help entries
+// are wired in init since helpCommand(table) is self-referential.
+var chatCommands map[string]command
+
+// lobbyCommands are available before joining a room. Wired in init
+// for the same reason.
+var lobbyCommands map[string]command
+
+func init() {
+	chatCommands = map[string]command{
+		"help": {desc: "show available commands"},
+		"disconnect": {
+			desc: "leave the current room",
+			handler: func(c *Ctx, _ []string) {
+				room, wasMember := c.Hub.Leave(c.Session)
+				if !wasMember {
+					c.Session.SendError("Not connected to a room.")
+					return
+				}
+				c.Hub.Broadcast(room, "", c.Session.Name()+" has disconnected.", nil)
+				c.Hub.BroadcastTyped(room, Outbound{Type: MsgUserLeave, Data: map[string]string{
+					"Room": room, "User": c.Session.Name()}}, nil)
+				c.Session.SendMessage("system", "You left "+room+".")
+			},
+		},
+		"who": {
+			desc: "list who is in the room",
+			handler: func(c *Ctx, _ []string) {
+				names := strings.Join(c.Hub.RoomMembers(c.Session.Room()), ", ")
+				c.Session.SendInfo(map[string]string{"In room": names})
+			},
+		},
+	}
+	chatCommands["help"] = command{desc: "show available commands", handler: helpCommand(chatCommands)}
+	chatCommands["version"] = versionCommand
+
+	lobbyCommands = map[string]command{
+		"help": {desc: "show available commands"},
+		"clear": {
+			desc: "clear the message view",
+			handler: func(c *Ctx, _ []string) {
+				c.Session.sendEnqueue(Outbound{Type: MsgClear})
+			},
+		},
+		"login": {
+			desc: "log into a registered account: /login <name>",
+			handler: func(c *Ctx, args []string) {
+				if len(args) != 1 {
+					c.Session.SendInfo(map[string]string{"Usage": "/login <name>"})
+					return
+				}
+				ip := c.RemoteIP
+				acctKey := "acct:" + strings.ToLower(args[0])
+				ipKey := "ip:" + ip
+				lim := c.LoginLimiter
+				if !lim.Allow(acctKey) || !lim.Allow(ipKey) {
+					c.Session.SendError("Too many failed attempts. Try again later.")
+					return
+				}
+				pass, ok := c.PromptSecure("Password for " + args[0] + ":")
+				if !ok {
+					return
+				}
+				u, err := c.Store.Login(args[0], pass)
+				if err != nil {
+					lim.Fail(acctKey)
+					lim.Fail(ipKey)
+					c.Session.SendError("Login failed.")
+					return
+				}
+				lim.Success(acctKey)
+				lim.Success(ipKey)
+				c.Session.user = u
+				c.Session.SendStatus(u.Name)
+				c.Session.sendEnqueue(Outbound{Type: MsgLogin, Data: map[string]string{"Name": u.Name}})
+				c.Session.SendMessage("system", "Welcome back, "+u.Name)
+			},
+		},
+		"register": {
+			desc: "create an account: /register <name>",
+			handler: func(c *Ctx, args []string) {
+				if len(args) != 1 {
+					c.Session.SendInfo(map[string]string{"Usage": "/register <name>"})
+					return
+				}
+				name := args[0]
+				email, ok := c.Prompt("Enter your email address:")
+				if !ok {
+					return
+				}
+				if !ValidEmail(email) {
+					c.Session.SendError("Bad email address.")
+					return
+				}
+				pass1, ok := c.PromptSecure("Enter a good password (8-72 characters):")
+				if !ok {
+					return
+				}
+				if !ValidPassword(pass1) {
+					c.Session.SendError("Password must be 8 to 72 characters long.")
+					return
+				}
+				pass2, ok := c.PromptSecure("Re-enter your password:")
+				if !ok {
+					return
+				}
+				if pass1 != pass2 {
+					c.Session.SendError("Failed! Passwords did not match.")
+					return
+				}
+				if err := c.Store.Register(name, pass1, email); err != nil {
+					c.Session.SendError(err.Error())
+					return
+				}
+				c.Session.SendMessage("system", "User account created (don't forget your password!)")
+			},
+		},
+		"logout": {
+			desc: "log out of the account",
+			handler: func(c *Ctx, _ []string) {
+				if !c.Session.user.Authenticated() {
+					c.Session.SendError("Not logged in.")
+					return
+				}
+				old := c.Session.user.Name
+				c.Session.user = NewGuest()
+				c.Session.SendStatus(c.Session.user.Name)
+				c.Session.sendEnqueue(Outbound{Type: MsgLogout, Data: map[string]string{"Name": old}})
+				c.Session.SendMessage("system", "You have logged out.")
+			},
+		},
+		"connect": {
+			desc: "join a room: /connect <room>",
+			handler: func(c *Ctx, args []string) {
+				if len(args) != 1 {
+					c.Session.SendInfo(map[string]string{"Usage": "/connect <room>"})
+					return
+				}
+				room := args[0]
+				if !ValidRoom(room) {
+					c.Session.SendError("Invalid room name.")
+					return
+				}
+				if c.Session.Room() != "" {
+					c.Session.SendError("Already connected to a room. /disconnect first.")
+					return
+				}
+				c.Hub.Join(room, c.Session)
+				c.Session.sendEnqueue(Outbound{Type: MsgJoined, Data: map[string]string{"Room": room}})
+				c.Hub.Broadcast(room, "", c.Session.Name()+" has connected.", nil)
+				c.Hub.BroadcastTyped(room, Outbound{Type: MsgUserJoin, Data: map[string]string{
+					"Room": room, "User": c.Session.Name()}}, nil)
+			},
+		},
+		"rooms": {
+			desc: "list active rooms",
+			handler: func(c *Ctx, _ []string) {
+				c.Session.SendInfo(map[string]string{"Rooms": strings.Join(c.Hub.Rooms(), ", ")})
+			},
+		},
+	}
+	lobbyCommands["help"] = command{desc: "show available commands", handler: helpCommand(lobbyCommands)}
+	lobbyCommands["version"] = versionCommand
+}
+
+// versionCommand reports the build version. It lives in both command
+// tables — always available, room or lobby.
+var versionCommand = command{
+	desc: "show the soshell version",
+	handler: func(c *Ctx, args []string) {
+		c.Session.SendInfo(map[string]string{"Version": Version})
+	},
+}
+
+// ValidRoom enforces room-name shape: word characters, 2-32 chars.
+func ValidRoom(name string) bool {
+	return len(name) >= 2 && len(name) <= 32 && nameRe.MatchString(name)
+}
+
+// Prompt sends a plain-text prompt and waits on the handler goroutine
+// for the reader to deliver the next inbound line.
+func (c *Ctx) Prompt(text string) (string, bool) {
+	ch := make(chan string, 1)
+	c.mu.Lock()
+	c.promptCh = ch
+	c.mu.Unlock()
+	c.Session.SendPrompt("line", text)
+	ans, ok := <-ch
+	return ans, ok
+}
+
+// PromptSecure is like Prompt but asks the client to mask its input
+// field until the answer is sent.
+func (c *Ctx) PromptSecure(text string) (string, bool) {
+	ch := make(chan string, 1)
+	c.mu.Lock()
+	c.promptCh = ch
+	c.mu.Unlock()
+	c.Session.SendPrompt("secure", text)
+	ans, ok := <-ch
+	return ans, ok
+}
