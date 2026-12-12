@@ -24,8 +24,9 @@ type userRecord struct {
 
 // diskFormat is the on-disk envelope, versioned for future migration.
 type diskFormat struct {
-	Version int          `json:"version"`
-	Users   []userRecord `json:"users"`
+	Version int              `json:"version"`
+	Users   []userRecord     `json:"users"`
+	Tokens  []tokenDiskEntry `json:"tokens,omitempty"`
 }
 
 // UserStore is the stdlib-only replacement for Tiedot: an in-memory
@@ -37,6 +38,10 @@ type UserStore struct {
 	mu     sync.RWMutex
 	byName map[string]*userRecord
 	path   string
+
+	// Tokens is the resume-token registry persisted alongside the
+	// user records (same file, same atomic rename).
+	Tokens *TokenRegistry
 }
 
 // nameRe is the single package-level compiled validation regexp
@@ -61,6 +66,7 @@ func ValidEmail(email string) bool {
 // OpenUserStore loads (or initializes) the store backed by path.
 func OpenUserStore(path string) (*UserStore, error) {
 	st := &UserStore{byName: map[string]*userRecord{}, path: path}
+	st.Tokens = newTokenRegistry(st)
 	data, err := os.ReadFile(path)
 	switch {
 	case err == nil:
@@ -75,6 +81,7 @@ func OpenUserStore(path string) (*UserStore, error) {
 			u := disk.Users[i]
 			st.byName[strings.ToLower(u.Name)] = &u
 		}
+		st.Tokens.load(disk.Tokens)
 	case errors.Is(err, os.ErrNotExist):
 		if err := st.persistLocked(); err != nil {
 			return nil, err
@@ -92,7 +99,11 @@ func (st *UserStore) persistLocked() error {
 	for _, u := range st.byName {
 		users = append(users, *u)
 	}
-	blob, err := json.MarshalIndent(diskFormat{Version: 1, Users: users}, "", "  ")
+	var tokens []tokenDiskEntry
+	if st.Tokens != nil {
+		tokens = st.Tokens.snapshot()
+	}
+	blob, err := json.MarshalIndent(diskFormat{Version: 1, Users: users, Tokens: tokens}, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -110,7 +121,18 @@ func (st *UserStore) persistLocked() error {
 		os.Remove(tmpName)
 		return err
 	}
-	return os.Rename(tmpName, st.path)
+	if err := os.Rename(tmpName, st.path); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Persist writes the store (users + resume tokens) to disk atomically.
+// It is exported for the TokenRegistry, which shares this machinery.
+func (st *UserStore) Persist() error {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.persistLocked()
 }
 
 // Password policy: bcrypt hashes at most the first 72 input bytes, so
