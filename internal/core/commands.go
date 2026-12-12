@@ -190,6 +190,7 @@ func init() {
 					c.Session.SendError("Not connected to a room.")
 					return
 				}
+				c.Store.Tokens.TouchRoom(c.Session.resumeTokenOf(), "")
 				c.Hub.Broadcast(room, "", c.Session.Name()+" has disconnected.", nil)
 				c.Hub.BroadcastTyped(room, Outbound{Type: MsgUserLeave, Data: map[string]string{
 					"Room": room, "User": c.Session.Name()}}, nil)

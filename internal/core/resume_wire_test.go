@@ -173,6 +173,55 @@ func TestLogoutKillsResume(t *testing.T) {
 	}
 }
 
+// TestDisconnectClearsLastRoom: connect -> /disconnect -> resume
+// lands in the LOBBY (no MsgJoined), not the old room (item 14).
+func TestDisconnectClearsLastRoom(t *testing.T) {
+	h := newHarness(t)
+	c := h.dial(t)
+	tok, _ := c.firstResume()
+
+	c.send("/connect general")
+	if out := c.expect(core.MsgJoined); out.Data["Room"] != "general" {
+		t.Fatalf("joined = %v", out.Data)
+	}
+	c.send("/disconnect")
+	// The join announce (broadcast, includes sender) arrives first;
+	// scan for the "You left" system line.
+	left := false
+	for i := 0; i < 8; i++ {
+		out := c.recv()
+		if out.Type == core.MsgMessage && out.Data["Kind"] == "system" && strings.Contains(out.Data["Text"], "left") {
+			left = true
+			break
+		}
+	}
+	if !left {
+		t.Fatal("disconnect confirmation missing")
+	}
+
+	// Resume: same identity restored, but NO room rejoin.
+	c2 := h.dial(t)
+	c2.firstResume() // consume the fresh guest token issued at connect
+	c2.sendResume(tok)
+	if out := c2.expect(core.MsgLogin); out.Data["Name"] == "" {
+		t.Fatal("resume did not restore identity")
+	}
+	res := c2.expect(core.MsgMessage)
+	if res.Data["Kind"] != "system" || !strings.Contains(res.Data["Text"], "resumed") {
+		t.Fatalf("resumed line = %v", res.Data)
+	}
+	// Prove the old room was NOT rejoined: /version must be the next
+	// frame (a MsgJoined would interleave before it and fail the expect).
+	c2.send("/version")
+	out := c2.expect(core.MsgInfo)
+	if out.Data["Version"] == "" {
+		t.Fatalf("expected version info, got %v", out.Data)
+	}
+	if strings.Contains(res.Data["Text"], "general") {
+		t.Fatal("resumed line references old room; expected lobby")
+	}
+}
+
 // TestInvalidTokenFallsBackSilently: garbage tokens change nothing.
 func TestInvalidTokenFallsBackSilently(t *testing.T) {
 	h := newHarness(t)
