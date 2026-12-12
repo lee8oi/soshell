@@ -128,9 +128,6 @@
 		},
 	};
 
-	function connect() {
-		ws = new WebSocket(sockUrl);
-
 	// Non-empty while a resume token was presented this connect and
 	// the verdict (restored / rejected) is not yet known. Lets the
 	// error handler recognize the server's resume-rejection notice
