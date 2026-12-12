@@ -109,6 +109,31 @@ func (r *TokenRegistry) Verify(token string) (ResumeEntry, bool) {
 	return e, ok && !expired
 }
 
+// UpdateRoom refreshes the room associated with the token bound to
+// this registry entry, if present. Called by /connect and /disconnect
+// so a later resume rejoins the right room. The token is identified by
+// its hash.
+func (r *TokenRegistry) updateRoomByToken(token, room string) {
+	key := hashToken(token)
+	r.mu.Lock()
+	e, ok := r.entries[key]
+	if !ok {
+		r.mu.Unlock()
+		return
+	}
+	e.LastRoom = room
+	r.entries[key] = e
+	r.mu.Unlock()
+}
+
+// TouchRoom updates the LastRoom of token ("" clears it).
+func (r *TokenRegistry) TouchRoom(token, room string) {
+	if token == "" || r == nil {
+		return
+	}
+	r.updateRoomByToken(token, room)
+}
+
 // Delete removes the token if present and persists.
 func (r *TokenRegistry) Delete(token string) {
 	key := hashToken(token)

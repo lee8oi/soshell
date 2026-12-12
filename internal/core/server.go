@@ -50,6 +50,7 @@ const (
 	MsgLeft      = "left"      // Data: {"Room": ...}
 	MsgUserJoin  = "userjoin"  // Data: {"Room": ..., "User": ...}
 	MsgUserLeave = "userleave" // Data: {"Room": ..., "User": ...}
+	MsgResume    = "resume"    // Data: {"Token": ..., "Name": ...} — session-resume handshake
 )
 
 // writeTimeout bounds a single outbound frame write; sized against
@@ -78,14 +79,19 @@ type Session struct {
 	control chan uint16
 	conn    *ws.Conn
 
-	// user is the session identity. Owned by the reader goroutine and
-	// the command handlers that run on it (login/logout/register).
+	// user is the session identity. Guarded by mu; mutated by the
+	// reader goroutine (resume handshake) and command handlers
+	// (login/logout).
 	user *User
 
 	mu      sync.Mutex // guards the fields below
 	closed  bool
 	room    string // current room; empty when in the lobby
 	onClose func() // teardown callback, invoked once
+
+	// resumeToken is the raw session-resume token bound to this
+	// session ("" when issuance failed). Guarded by mu.
+	resumeToken string
 }
 
 // NewSession builds a session around a live connection.
@@ -218,7 +224,56 @@ func (s *Session) finish() {
 }
 
 // Name returns the display name of the session's user.
-func (s *Session) Name() string { return s.user.Name }
+func (s *Session) Name() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.user.Name
+}
+
+// setUser replaces the session identity (login/logout/resume).
+func (s *Session) setUser(u *User) {
+	s.mu.Lock()
+	s.user = u
+	s.mu.Unlock()
+}
+
+// User returns the session's current identity.
+func (s *Session) User() *User {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.user
+}
+
+// setResumeToken binds a fresh resume token to this session.
+func (s *Session) setResumeToken(tok string) {
+	s.mu.Lock()
+	s.resumeToken = tok
+	s.mu.Unlock()
+}
+
+// resumeTokenOf returns the session's current resume token ("": none).
+func (s *Session) resumeTokenOf() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.resumeToken
+}
+
+// issueResumeToken mints a token for the session's current identity and
+// room, binds it, and sends the outbound resume frame. Best-effort: on
+// persistence failure the session simply continues without a token.
+func (s *Session) issueResumeToken(reg *TokenRegistry) {
+	if reg == nil {
+		return
+	}
+	tok, err := reg.Mint(s.Name(), s.User().Authenticated(), s.Room())
+	if err != nil {
+		log.Printf("core: mint resume token: %v", err)
+		return
+	}
+	s.setResumeToken(tok)
+	s.sendEnqueue(Outbound{Type: MsgResume, Data: map[string]string{
+		"Token": tok, "Name": s.Name()}})
+}
 
 // Server owns the shared infrastructure and exposes the HTTP
 // handler that upgrades and serves websocket sessions.
@@ -281,6 +336,9 @@ func (srv *Server) ServeWS(w http.ResponseWriter, r *http.Request) {
 	go sess.writer()
 	go ctx.Handle()
 	sess.SendFocus(true)
+	// Issue the session's first resume token (guests at connect;
+	// accounts reissue on /login).
+	sess.issueResumeToken(srv.Store.Tokens)
 
 	defer log.Printf("core: %s disconnected", conn.RemoteAddr())
 	defer sess.Close(1000)
@@ -327,6 +385,13 @@ func (srv *Server) readLoop(ctx *Ctx, sess *Session, conn *ws.Conn) error {
 		if json.Valid(data) {
 			var in Inbound
 			if err := json.Unmarshal(data, &in); err == nil && in.Type != "" {
+				// Resume handshake: handled here on the reader goroutine,
+				// ahead of command dispatch, so identity binding is
+				// atomic with connect.
+				if in.Type == "resume" {
+					srv.handleResume(sess, in.Data["Token"])
+					continue
+				}
 				ctx.Route(in.Data["Text"])
 				continue
 			}
@@ -353,6 +418,45 @@ func (srv *Server) keepalive(sess *Session, conn *ws.Conn, stop <-chan struct{})
 				return
 			}
 		}
+	}
+}
+
+// handleResume applies an inbound resume token on the reader
+// goroutine (atomic with connect, ahead of command dispatch). A valid,
+// unexpired token binds identity and rejoins the last room; anything
+// else silently leaves the fresh-guest session untouched.
+func (srv *Server) handleResume(sess *Session, token string) {
+	reg := srv.Store.Tokens
+	if token == "" || reg == nil {
+		return
+	}
+	e, ok := reg.Verify(token)
+	if !ok {
+		return // silent fallback to fresh guest
+	}
+	if old := sess.resumeTokenOf(); old != "" && old != token {
+		reg.Delete(old)
+	}
+	// Restore identity: authenticated accounts regain their account;
+	// otherwise the stored (guest) name is restored as a non-auth
+	// identity so guest continuity works.
+	var u *User
+	if e.Auth {
+		u = &User{Name: e.Name, auth: true}
+	} else {
+		u = &User{Name: e.Name}
+	}
+	sess.setUser(u)
+	sess.setResumeToken(token)
+	sess.sendEnqueue(Outbound{Type: MsgLogin, Data: map[string]string{"Name": u.Name}})
+	sess.SendStatus(u.Name)
+	sess.SendMessage("system", "Session resumed. Welcome back, "+u.Name)
+	if room := e.LastRoom; room != "" && ValidRoom(room) && sess.Room() == "" {
+		srv.Hub.Join(room, sess)
+		sess.sendEnqueue(Outbound{Type: MsgJoined, Data: map[string]string{"Room": room}})
+		srv.Hub.Broadcast(room, "", u.Name+" has connected.", nil)
+		srv.Hub.BroadcastTyped(room, Outbound{Type: MsgUserJoin, Data: map[string]string{
+			"Room": room, "User": u.Name}}, nil)
 	}
 }
 

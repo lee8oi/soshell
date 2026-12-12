@@ -24,6 +24,23 @@
 	var form = document.getElementById("input-box");
 	var wasPassword = false;
 
+	// Resume token: issued by the server ("resume" message), kept in
+	// sessionStorage so it survives F5 but not tab close (per-tab =
+	// independent sessions in multi-tab).
+	var TOKEN_KEY = "soshell-resume-token";
+
+	function getToken() {
+		try { return sessionStorage.getItem(TOKEN_KEY) || ""; }
+		catch (e) { return ""; }
+	}
+
+	function setToken(tok) {
+		try {
+			if (tok) { sessionStorage.setItem(TOKEN_KEY, tok); }
+			else { sessionStorage.removeItem(TOKEN_KEY); }
+		} catch (e) { /* private mode: resume disabled */ }
+	}
+
 	function scrollToBottom() {
 		msgList.scrollTop = msgList.scrollHeight;
 	}
@@ -79,7 +96,10 @@
 			while (msgList.firstChild) { msgList.removeChild(msgList.firstChild); }
 		},
 		login: function (data) { setStatus(data.Name); },
-		logout: function (data) { setStatus(""); },
+		logout: function (data) {
+			setStatus("");
+			setToken(""); // /logout unbinds this device
+		},
 		joined: function (data) { appendLine("msg system", "Connected to " + data.Room + "."); },
 		left: function (data) { appendLine("msg system", "Left " + data.Room + "."); },
 		focus: function (data) {
@@ -91,6 +111,10 @@
 		userleave: function (data) {
 			appendLine("msg system", data.User + " disconnected.");
 		},
+		resume: function (data) {
+			setToken(data.Token);
+			setStatus(data.Name);
+		},
 	};
 
 	function connect() {
@@ -99,6 +123,12 @@
 		ws.onopen = function () {
 			appendLine("msg system", "Connected.");
 			input.focus();
+			// Present the resume token (if any) immediately; the server
+			// silently ignores absent/expired tokens.
+			var tok = getToken();
+			if (tok) {
+				ws.send(JSON.stringify({ Type: "resume", Data: { Token: tok } }));
+			}
 		};
 
 		ws.onmessage = function (event) {

@@ -243,10 +243,12 @@ func init() {
 				}
 				lim.Success(acctKey)
 				lim.Success(ipKey)
-				c.Session.user = u
+				c.Session.setUser(u)
 				c.Session.SendStatus(u.Name)
 				c.Session.sendEnqueue(Outbound{Type: MsgLogin, Data: map[string]string{"Name": u.Name}})
 				c.Session.SendMessage("system", "Welcome back, "+u.Name)
+				// Reissue the resume token under the account identity.
+				c.Session.issueResumeToken(c.Store.Tokens)
 			},
 		},
 		"register": {
@@ -291,13 +293,19 @@ func init() {
 		"logout": {
 			desc: "log out of the account",
 			handler: func(c *Ctx, _ []string) {
-				if !c.Session.user.Authenticated() {
+				if !c.Session.User().Authenticated() {
 					c.Session.SendError("Not logged in.")
 					return
 				}
-				old := c.Session.user.Name
-				c.Session.user = NewGuest()
-				c.Session.SendStatus(c.Session.user.Name)
+				// Deleting the token unbinds this device: resume after
+				// /logout must start fresh (security requirement).
+				if tok := c.Session.resumeTokenOf(); tok != "" {
+					c.Store.Tokens.Delete(tok)
+					c.Session.setResumeToken("")
+				}
+				old := c.Session.Name()
+				c.Session.setUser(NewGuest())
+				c.Session.SendStatus(c.Session.Name())
 				c.Session.sendEnqueue(Outbound{Type: MsgLogout, Data: map[string]string{"Name": old}})
 				c.Session.SendMessage("system", "You have logged out.")
 			},
@@ -319,6 +327,7 @@ func init() {
 					return
 				}
 				c.Hub.Join(room, c.Session)
+				c.Store.Tokens.TouchRoom(c.Session.resumeTokenOf(), room)
 				c.Session.sendEnqueue(Outbound{Type: MsgJoined, Data: map[string]string{"Room": room}})
 				c.Hub.Broadcast(room, "", c.Session.Name()+" has connected.", nil)
 				c.Hub.BroadcastTyped(room, Outbound{Type: MsgUserJoin, Data: map[string]string{
