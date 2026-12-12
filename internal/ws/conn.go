@@ -27,6 +27,13 @@ type Conn struct {
 	maxMessage int64
 	client     bool // true when operating as client: writes masked, reads unmasked
 
+	// idleRefresh, when non-zero, is added to the current time to
+	// extend the read deadline whenever a ping or pong control frame is
+	// successfully consumed in ReadMessage. Set via SetIdleRefresh; it
+	// lets a ponging-but-otherwise-silent peer prove liveness. The
+	// initial/per-data-message deadline policy stays with the caller.
+	idleRefresh time.Duration
+
 	writeMu sync.Mutex // serializes frame writes and closed flag
 	closed  bool       // guarded by writeMu
 }
@@ -34,6 +41,11 @@ type Conn struct {
 func newConn(nc net.Conn, br *bufio.Reader, maxMessage int64) *Conn {
 	return &Conn{conn: nc, br: br, maxMessage: maxMessage}
 }
+
+// SetIdleRefresh arms control-frame deadline refreshes: after a
+// successfully consumed ping or pong frame, the read deadline is
+// pushed to now+idleRefresh. Zero (the default) disables it.
+func (c *Conn) SetIdleRefresh(d time.Duration) { c.idleRefresh = d }
 
 // LocalAddr returns the local network address.
 func (c *Conn) LocalAddr() net.Addr { return c.conn.LocalAddr() }
@@ -70,10 +82,13 @@ func (c *Conn) ReadMessage() (int, []byte, error) {
 			if err := c.writeControl(opPong, payload); err != nil {
 				return 0, nil, err
 			}
+			c.refreshIdle()
 		case opPong:
 			// Unsolicited pongs are ignored; they simply clear the
 			// peer's obligation. Payload size was validated in
-			// readFrame.
+			// readFrame. They still count as proof of liveness:
+			// refresh the read deadline when armed.
+			c.refreshIdle()
 		case opClose:
 			code := uint16(1005) // "no status" placeholder
 			switch len(payload) {
@@ -91,7 +106,7 @@ func (c *Conn) ReadMessage() (int, []byte, error) {
 			_ = c.closeOnce(func() ([]byte, error) {
 				body := make([]byte, 2)
 				binary.BigEndian.PutUint16(body, code)
-				return controlFrame(opClose, body), nil
+				return c.controlFrameFor(opClose, body), nil
 			})
 			c.conn.Close()
 			return 0, nil, CloseError{Code: code}
@@ -190,6 +205,9 @@ func (c *Conn) WriteMessage(opcode int, data []byte) error {
 		if int64(len(data)) > c.maxMessage {
 			return nil, c.protocolViolation("WriteMessage: message exceeds maximum size")
 		}
+		if c.client { // client->server frames must be masked (RFC 6455 §5.3)
+			return clientDataFrame(byte(opcode), data), nil
+		}
 		return dataFrame(opcode, data), nil
 	})
 }
@@ -199,16 +217,39 @@ func (c *Conn) Ping() error {
 	var nonce [4]byte
 	rand.Read(nonce[:])
 	return c.withWrite(func() ([]byte, error) {
-		return controlFrame(opPing, nonce[:]), nil
+		return c.controlFrameFor(opPing, nonce[:]), nil
 	})
+}
+
+// controlFrameFor builds a control frame honoring the connection's
+// direction: client-mode conns mask all outbound frames (RFC 6455
+// §5.3 — client-to-server frames MUST be masked), server-mode conns
+// send unmasked. Fixes the client-mode unmasked-control defect
+// (auditor finding F6).
+func (c *Conn) controlFrameFor(opcode byte, payload []byte) []byte {
+	if c.client {
+		return buildFrame(frameOpts{client: true}, opcode, payload)
+	}
+	return controlFrame(opcode, payload)
 }
 
 // writeControl writes a control frame; control payload limits were
 // already validated by the caller.
 func (c *Conn) writeControl(opcode byte, payload []byte) error {
 	return c.withWrite(func() ([]byte, error) {
-		return controlFrame(opcode, payload), nil
+		return c.controlFrameFor(opcode, payload), nil
 	})
+}
+
+// refreshIdle pushes the read deadline out by the armed idleRefresh
+// duration after a consumed ping/pong control frame. Errors extending
+// the deadline surface from the next read; there is nothing useful
+// to do here (a failed SetReadDeadline also implies connection woes).
+func (c *Conn) refreshIdle() {
+	if c.idleRefresh <= 0 {
+		return
+	}
+	_ = c.conn.SetReadDeadline(time.Now().Add(c.idleRefresh))
 }
 
 // CloseWithCode performs the closing handshake: sends a close frame
@@ -217,7 +258,7 @@ func (c *Conn) CloseWithCode(code uint16) error {
 	err := c.closeOnce(func() ([]byte, error) {
 		body := make([]byte, 2)
 		binary.BigEndian.PutUint16(body, code)
-		return controlFrame(opClose, body), nil
+		return c.controlFrameFor(opClose, body), nil
 	})
 	c.conn.Close()
 	return err

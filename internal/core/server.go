@@ -60,8 +60,9 @@ const writeTimeout = 8 * time.Second
 
 // Keepalive cadence, sized against the leeforest gateway's 120s idle
 // timeout (gateway docs mandate heartbeats every 20-30s) and a
-// generous pong grace window.
-const (
+// generous pong grace window. Package vars (not consts) so tests can
+// shrink the reap window; production values are set here.
+var (
 	pingEvery  = 25 * time.Second
 	pongWindow = 60 * time.Second
 	readWait   = pingEvery + pongWindow
@@ -363,6 +364,11 @@ func (srv *Server) ServeWS(w http.ResponseWriter, r *http.Request) {
 // sends bare strings); the JSON envelope below is the semantic
 // protocol the rewritten client will speak. Both are accepted here.
 func (srv *Server) readLoop(ctx *Ctx, sess *Session, conn *ws.Conn) error {
+	// Control frames (ping/pong) consumed inside ReadMessage count as
+	// liveness: arm the idle refresh so a ponging-but-data-idle client
+	// is not reaped (auditor finding F1). A silent client — nothing on
+	// the wire at all — still hits the deadline and is reaped.
+	conn.SetIdleRefresh(readWait)
 	if err := conn.SetReadDeadline(time.Now().Add(readWait)); err != nil {
 		return err
 	}
@@ -376,11 +382,13 @@ func (srv *Server) readLoop(ctx *Ctx, sess *Session, conn *ws.Conn) error {
 		if err != nil {
 			return err
 		}
-		if mt != ws.TextMessage {
-			continue
-		}
+		// Any successfully processed data message refreshes the
+		// deadline (non-text too — it is still proof of liveness).
 		if err := conn.SetReadDeadline(time.Now().Add(readWait)); err != nil {
 			return err
+		}
+		if mt != ws.TextMessage {
+			continue
 		}
 		if json.Valid(data) {
 			var in Inbound
@@ -406,6 +414,13 @@ func (srv *Server) readLoop(ctx *Ctx, sess *Session, conn *ws.Conn) error {
 // deadline window (browser clients answer pings automatically; a
 // client that stops answering gets its session reaped by the read
 // deadline in readLoop).
+//
+// A failed Ping means the socket is unwritable (dead peer, wedged
+// TCP): the session is torn down via sess.Close (auditor finding
+// F2 — a bare return here previously left reader/writer alive,
+// accumulating ghost sessions in CLOSE_WAIT). Close is safe from any
+// goroutine; the close frame is written by the writer goroutine via
+// the control channel, per the single-writer discipline.
 func (srv *Server) keepalive(sess *Session, conn *ws.Conn, stop <-chan struct{}) {
 	ticker := time.NewTicker(pingEvery)
 	defer ticker.Stop()
@@ -415,6 +430,8 @@ func (srv *Server) keepalive(sess *Session, conn *ws.Conn, stop <-chan struct{})
 			return
 		case <-ticker.C:
 			if err := conn.Ping(); err != nil {
+				log.Printf("core: keepalive ping failed for %s: %v; closing session", sess.Name(), err)
+				sess.Close(1011)
 				return
 			}
 		}
@@ -423,8 +440,13 @@ func (srv *Server) keepalive(sess *Session, conn *ws.Conn, stop <-chan struct{})
 
 // handleResume applies an inbound resume token on the reader
 // goroutine (atomic with connect, ahead of command dispatch). A valid,
-// unexpired token binds identity and rejoins the last room; anything
-// else silently leaves the fresh-guest session untouched.
+// unexpired token binds identity and rejoins the last room. With NO
+// token presented (fresh visitor, private mode) the fresh-guest
+// session stays untouched and fully silent. With a token presented
+// but rejected (bad signature, unknown hash, expired), the client
+// still falls back to a fresh guest but is told so explicitly — a
+// silent fallback left phantom-logged-in UI state behind (auditor
+// finding F3, amends the original "silent" design).
 func (srv *Server) handleResume(sess *Session, token string) {
 	reg := srv.Store.Tokens
 	if token == "" || reg == nil {
@@ -432,7 +454,11 @@ func (srv *Server) handleResume(sess *Session, token string) {
 	}
 	e, ok := reg.Verify(token)
 	if !ok {
-		return // silent fallback to fresh guest
+		// Presented but rejected: notify (sendEnqueue routes via the
+		// writer goroutine; single-writer discipline intact), then fall
+		// back to the fresh-guest session as before.
+		sess.SendError("Session could not be restored; connecting as guest.")
+		return
 	}
 	if old := sess.resumeTokenOf(); old != "" && old != token {
 		reg.Delete(old)

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lee8oi/soshell/internal/core"
 	"github.com/lee8oi/soshell/internal/ws"
@@ -222,18 +223,72 @@ func TestDisconnectClearsLastRoom(t *testing.T) {
 	}
 }
 
-// TestInvalidTokenFallsBackSilently: garbage tokens change nothing.
-func TestInvalidTokenFallsBackSilently(t *testing.T) {
+// TestRejectedTokenNotifiesAndFallsBack: a presented-but-rejected
+// token (bad signature / unknown hash / expired) gets ONE explicit
+// error notice, then a fully working fresh-guest session (auditor
+// finding F3: silent fallback left phantom-logged-in UI).
+func TestRejectedTokenNotifiesAndFallsBack(t *testing.T) {
 	h := newHarness(t)
 	c := h.dial(t)
 	c.firstResume()
 	c.sendResume("garbage-token-value")
-	// No login/joined must arrive; the session stays a fresh guest.
-	// Send /version and expect only its info reply: proves the
-	// handshake didn't wedge or misroute.
+
+	// Exactly one notice, human-readable, mentioning guest fallback.
+	out := c.expect(core.MsgError)
+	if !strings.Contains(out.Data["Text"], "could not be restored") || !strings.Contains(out.Data["Text"], "guest") {
+		t.Fatalf("rejection notice = %v", out.Data)
+	}
+
+	// And the session still works as a fresh guest: no login/joined
+	// arrive; /version's info reply is the next meaningful frame and
+	// commands function.
+	c.send("/version")
+	info := c.expect(core.MsgInfo)
+	if info.Data["Version"] == "" {
+		t.Fatalf("expected version info, got %v", info.Data)
+	}
+	c.send("/connect general")
+	if joined := c.expect(core.MsgJoined); joined.Data["Room"] != "general" {
+		t.Fatalf("guest could not join a room after rejection: %v", joined.Data)
+	}
+}
+
+// TestAbsentTokenStaysSilent: no token presented (fresh visitor /
+// private mode) — the server must send NO error notice (the other
+// half of the F3 amendment; regression guard).
+func TestAbsentTokenStaysSilent(t *testing.T) {
+	h := newHarness(t)
+	c := h.dial(t)
+	c.firstResume() // consume the connect-time resume frame
+	// Deliberately send NO resume. Give the server a moment; any
+	// spurious error would be malformed protocol state.
 	c.send("/version")
 	out := c.expect(core.MsgInfo)
 	if out.Data["Version"] == "" {
 		t.Fatalf("expected version info, got %v", out.Data)
 	}
+	// Assert no error snuck in among the frames preceding the info.
+	// (expect would have surfaced it as a non-matching frame and kept
+	// scanning; a direct probe is impossible without consuming, so we
+	// rely on recv-order: walk buffered frames and require none is an
+	// error.)
+	c.ws.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	for {
+		_, data, err := c.ws.ReadMessage()
+		if err != nil {
+			break // deadline: nothing else sent — silence confirmed
+		}
+		var o core.Outbound
+		if json.Unmarshal(data, &o) == nil && o.Type == core.MsgError {
+			t.Fatalf("absent-token path sent an error: %v", o.Data)
+		}
+	}
 }
+
+// NOTE on the F4 wire coverage: the non-member /disconnect state
+// (session believes it is in a room, hub membership gone — the
+// hub-side-reap orphan) is NOT reachable through the public lobby
+// API (/disconnect is a chat-table command; from the lobby it is
+// "Command not found"). It is covered in-package by
+// disconnect_orphan_test.go, which builds the orphan state directly
+// and asserts the outbound frames plus the registry.

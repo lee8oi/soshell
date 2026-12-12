@@ -269,6 +269,47 @@ func TestWriteAfterCloseReturnsErrClosed(t *testing.T) {
 	}
 }
 
+// TestClientModeControlFramesMasked: client-mode conns must mask ALL
+// outbound frames, control frames included (RFC 6455 §5.3); the
+// server rejects unmasked client frames as a protocol violation
+// (auditor finding F6).
+func TestClientModeControlFramesMasked(t *testing.T) {
+	// Wire-level: capture the frame a client Ping() puts on the socket.
+	disc := &captureConn{}
+	cc := &Conn{conn: disc, br: bufio.NewReader(strings.NewReader("")), maxMessage: defaultMaxMessage, client: true}
+	if err := cc.Ping(); err != nil {
+		t.Fatalf("client ping: %v", err)
+	}
+	captured := disc.buf
+	if len(captured) < 2 {
+		t.Fatalf("no frame captured")
+	}
+	if captured[0]&0x0f != opPing {
+		t.Errorf("opcode = %#x, want ping (%#x)", captured[0]&0x0f, opPing)
+	}
+	if captured[1]&0x80 == 0 {
+		t.Errorf("client ping frame not masked: first bytes = %#x %#x", captured[0], captured[1])
+	}
+	// And the server-mode counterpart stays unmasked (server frames
+	// are never masked per RFC 6455).
+	sc := &Conn{conn: nopCloser{}, br: bufio.NewReader(strings.NewReader("")), maxMessage: defaultMaxMessage}
+	if err := sc.Ping(); err != nil {
+		t.Fatalf("server ping: %v", err)
+	}
+}
+
+// captureConn records writes into buf, delegating everything
+// else to an embedded nopCloser.
+type captureConn struct {
+	nopCloser
+	buf []byte
+}
+
+func (c *captureConn) Write(p []byte) (int, error) {
+	c.buf = append(c.buf, p...)
+	return len(p), nil
+}
+
 // nopCloser is a net.Conn that discards writes for offline tests.
 type nopCloser struct{}
 

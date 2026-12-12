@@ -185,12 +185,16 @@ func init() {
 		"disconnect": {
 			desc: "leave the current room",
 			handler: func(c *Ctx, _ []string) {
+				// Clear LastRoom on EVERY /disconnect, member or not
+				// (member state can lag behind reality after hub-side
+				// reaping or a double-/disconnect; resume must land in
+				// the lobby regardless — auditor finding F4).
+				c.Store.Tokens.TouchRoom(c.Session.resumeTokenOf(), "")
 				room, wasMember := c.Hub.Leave(c.Session)
 				if !wasMember {
 					c.Session.SendError("Not connected to a room.")
 					return
 				}
-				c.Store.Tokens.TouchRoom(c.Session.resumeTokenOf(), "")
 				c.Hub.Broadcast(room, "", c.Session.Name()+" has disconnected.", nil)
 				c.Hub.BroadcastTyped(room, Outbound{Type: MsgUserLeave, Data: map[string]string{
 					"Room": room, "User": c.Session.Name()}}, nil)

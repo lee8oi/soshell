@@ -91,7 +91,17 @@
 				appendLine("msg info", k === "Text" ? data[k] : k + ": " + data[k]);
 			});
 		},
-		error: function (data) { appendLine("msg error", data.Text); },
+		error: function (data) {
+			appendLine("msg error", data.Text);
+			// Resume-rejection notice: any name/status/token from the
+			// previous session is phantom — we are a fresh guest now.
+			// Reset to fresh-guest state so no stale identity renders.
+			if (resumePending) {
+				resumePending = false;
+				setStatus("");
+				setToken(""); // drop the rejected token; stop re-presenting it
+			}
+		},
 		clear: function () {
 			while (msgList.firstChild) { msgList.removeChild(msgList.firstChild); }
 		},
@@ -112,6 +122,7 @@
 			appendLine("msg system", data.User + " disconnected.");
 		},
 		resume: function (data) {
+			resumePending = false;
 			setToken(data.Token);
 			setStatus(data.Name);
 		},
@@ -120,13 +131,25 @@
 	function connect() {
 		ws = new WebSocket(sockUrl);
 
+	// Non-empty while a resume token was presented this connect and
+	// the verdict (restored / rejected) is not yet known. Lets the
+	// error handler recognize the server's resume-rejection notice
+	// without sniffing message text (the server sends exactly one
+	// MsgError for it, before any user interaction can produce one).
+	var resumePending = false;
+
+	function connect() {
+		ws = new WebSocket(sockUrl);
+
 		ws.onopen = function () {
 			appendLine("msg system", "Connected.");
 			input.focus();
-			// Present the resume token (if any) immediately; the server
-			// silently ignores absent/expired tokens.
+			// Present the resume token (if any). Absent tokens stay
+			// fully silent (normal first visit); a presented token that
+			// the server rejects gets an explicit error notice.
 			var tok = getToken();
 			if (tok) {
+				resumePending = true;
 				ws.send(JSON.stringify({ Type: "resume", Data: { Token: tok } }));
 			}
 		};
