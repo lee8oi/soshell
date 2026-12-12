@@ -1,6 +1,7 @@
 package core
 
 import (
+	"sort"
 	"sync"
 )
 
@@ -101,7 +102,8 @@ func (h *Hub) memberSnapshot(room string, skip *Session) []*Session {
 	return members
 }
 
-// RoomMembers returns the names of members of room.
+// RoomMembers returns the names of members of room in sorted order
+// (IRC /names convention).
 func (h *Hub) RoomMembers(room string) []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -110,6 +112,7 @@ func (h *Hub) RoomMembers(room string) []string {
 	for s := range set {
 		names = append(names, s.Name())
 	}
+	sort.Strings(names)
 	return names
 }
 
