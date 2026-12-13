@@ -78,9 +78,10 @@ func main() {
 	log.Printf("listening on http://%s (static dir %s)", ln.Addr(), *publicDir)
 
 	// Child-app lifecycle: the gateway stops us with SIGTERM, allowing
-	// at most 5s before SIGKILL. Drain inside that budget: stop
-	// accepting, close idle keep-alives, let websocket sessions wind
-	// down through their close path.
+	// at most 5s before SIGKILL. Drain inside that budget: close frames
+	// to live websocket sessions first (http.Server.Shutdown does not
+	// touch hijacked connections — incident G7), then stop accepting
+	// and drain the HTTP surface.
 	go func() {
 		if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("serve: %v", err)
@@ -94,7 +95,7 @@ func main() {
 
 	ctx, cancel := context.WithTimeout(context.Background(), *shutdownDur)
 	defer cancel()
-	if err := httpSrv.Shutdown(ctx); err != nil {
+	if err := srvCore.Drain(ctx, httpSrv); err != nil {
 		log.Printf("shutdown: %v (forced)", err)
 	}
 	log.Print("bye")

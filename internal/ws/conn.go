@@ -99,9 +99,13 @@ func (c *Conn) ReadMessage() (int, []byte, error) {
 		}
 		switch opcode {
 		case opPing:
-			if err := c.writeControl(opPong, payload); err != nil {
-				return 0, nil, err
-			}
+			// A failed pong during the peer's teardown window (socket
+			// already closing underneath us) must not abort the read
+			// loop: the close frame we are about to read matters more
+			// than a control reply nobody is listening for. The failed
+			// pong leaves the write side broken; any REAL problem
+			// surfaces as the next read error.
+			_ = c.writeControl(opPong, payload)
 			c.refreshIdle()
 		case opPong:
 			// Unsolicited pongs are ignored; they simply clear the

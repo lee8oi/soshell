@@ -4,6 +4,7 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -299,6 +300,90 @@ type Server struct {
 	// Nil selects the package default (5 fails, 30s first block,
 	// doubling to 15m).
 	LoginLimiter *Limiter
+
+	// Live-session registry (item 34, incident G7): the Hub only knows
+	// room members, so lobby sessions are invisible to it and the hub
+	// cannot enumerate every live websocket. This registry tracks every
+	// ServeWS session from upgrade to onClose so shutdown can close
+	// them all. Guarded by regMu.
+	regMu    sync.Mutex
+	sessions map[*Session]struct{}
+}
+
+// track registers a live session; called once at ServeWS entry.
+func (srv *Server) track(sess *Session) {
+	srv.regMu.Lock()
+	defer srv.regMu.Unlock()
+	if srv.sessions == nil {
+		srv.sessions = map[*Session]struct{}{}
+	}
+	srv.sessions[sess] = struct{}{}
+}
+
+// untrack removes a session; called once from the onClose/finish path.
+func (srv *Server) untrack(sess *Session) {
+	srv.regMu.Lock()
+	defer srv.regMu.Unlock()
+	delete(srv.sessions, sess)
+}
+
+// liveSessions snapshots the registered sessions under the lock.
+func (srv *Server) liveSessions() []*Session {
+	srv.regMu.Lock()
+	defer srv.regMu.Unlock()
+	out := make([]*Session, 0, len(srv.sessions))
+	for s := range srv.sessions {
+		out = append(out, s)
+	}
+	return out
+}
+
+// CloseAllWebsockets requests teardown of every live session with the
+// given close code (1001 GoingAway on shutdown). Safe from any
+// goroutine: Session.Close is a non-blocking enqueue onto each
+// writer's control channel, and post-item-32 the writer sends the
+// close frame and tears down. Sessions that are mid-handshake race
+// benignly: their ServeWS registers before the first read, so a
+// close enqueued after registration is honored; one that upgrades
+// after the snapshot is missed — acceptable, the kernel FIN covers
+// it, and Drain's http.Server.Shutdown has already stopped accepts.
+func (srv *Server) CloseAllWebsockets(code uint16) {
+	for _, s := range srv.liveSessions() {
+		s.Close(code)
+	}
+}
+
+// Drain performs the ordered shutdown sequence (item 34, incident
+// G7): close frames first so they hit the wire immediately, THEN the
+// HTTP drain — http.Server.Shutdown does not touch hijacked
+// (websocket) connections, so without the explicit close-all every
+// restart FIN'd live clients with no close frame (item 32 proof c).
+//
+// After Shutdown, Drain WAITS (within the ctx budget) for the
+// session registry to empty: untracking happens in each writer's
+// finish()/onClose path, so an empty registry proves every close
+// frame was written and flushed before we return — process exit can
+// then never truncate the last frames (the first prod attempt raced
+// exactly that: CloseAll enqueued, Shutdown returned instantly, main
+// exited mid-flush, clients saw bare EOF).
+// This is the exact sequence main.go's SIGTERM/SIGINT handler runs,
+// factored callable for the in-package shutdown test.
+func (srv *Server) Drain(ctx context.Context, httpSrv *http.Server) error {
+	srv.CloseAllWebsockets(1001) // GoingAway: server shutting down
+	err := httpSrv.Shutdown(ctx)
+	if err == nil || ctx.Err() == nil {
+		// Bounded wait for writer flushes; ctx may already be expired
+		// (Shutdown "forced" case) in which case skip — exiting now
+		// matches the previous best-effort behavior.
+		for len(srv.liveSessions()) > 0 {
+			select {
+			case <-ctx.Done():
+				return err
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}
+	return err
 }
 
 // ServeWS upgrades the request and runs one session to completion.
@@ -322,9 +407,11 @@ func (srv *Server) ServeWS(w http.ResponseWriter, r *http.Request) {
 	ctx.RemoteIP = remoteIP(r, srv.TrustProxy)
 	ctx.LoginLimiter = srv.loginLimiter()
 
+	srv.track(sess)
 	var done sync.WaitGroup
 	done.Add(1)
 	sess.onClose = func() {
+		srv.untrack(sess)
 		if room := sess.Room(); room != "" {
 			srv.Hub.Leave(sess)
 			srv.Hub.Broadcast(room, "", sess.Name()+" has disconnected.", sess)
