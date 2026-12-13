@@ -232,6 +232,10 @@ func (c *Conn) WriteMessage(opcode int, data []byte) error {
 	})
 }
 
+// Underlying exposes the raw net.Conn for transport-level control
+// (test tooling: abrupt TCP teardown without a close frame).
+func (c *Conn) Underlying() net.Conn { return c.conn }
+
 // Ping sends a ping control frame with a random nonce payload.
 func (c *Conn) Ping() error {
 	var nonce [4]byte

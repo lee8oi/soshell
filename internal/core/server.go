@@ -353,6 +353,19 @@ func (srv *Server) ServeWS(w http.ResponseWriter, r *http.Request) {
 	if err != nil && !isNormalClose(err) {
 		log.Println("core: session end:", err)
 	}
+	// Unconditional close, NOT deferred: the deferred Close at the top
+	// never ran — defres fire after this body completes, and the body is
+	// parked in done.Wait() below, which only unblocks when onClose
+	// fires, which only happens when the writer exits, which only
+	// happens once a control message (or send failure) wakes it. A peer
+	// disconnect produces neither, so the writer parked forever and the
+	// session never tore down (socket leak, no close frame, no
+	// "disconnected" log). Closing here enqueues 1000 on s.control, the
+	// writer wakes, and teardown completes. When the PEER initiated the
+	// close, readLoop has already echoed a close frame and marked the
+	// conn closed, so the writer's CloseWithCode fails harmlessly and
+	// it still exits; do not dedupe the two paths.
+	sess.Close(1000)
 	done.Wait()
 }
 
