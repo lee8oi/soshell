@@ -15,6 +15,17 @@ const defaultMaxMessage = 1 << 20 // 1 MiB
 // maxControlPayload is the RFC 6455 limit for control frame payloads.
 const maxControlPayload = 125
 
+// controlWriteTimeout bounds each control-frame write (ping, pong,
+// close). Control frames are tiny and must never inherit a stale
+// write deadline: Go deadlines are sticky until changed, so after an
+// idle gap the deadline left by the last data write is already in
+// the past and the control write fails instantly with i/o timeout —
+// killing idle-but-healthy sessions at the first keepalive tick and
+// turning teardown closes into codeless FINs. The prior deadline is
+// saved and restored after the write so the data path's per-message
+// deadline semantics are untouched.
+const controlWriteTimeout = 10 * time.Second
+
 // Conn is a server-side WebSocket connection over a hijacked TCP
 // connection. Exactly one goroutine may call ReadMessage and one
 // goroutine may write concurrently, as recommended by RFC 6455; the
@@ -36,6 +47,12 @@ type Conn struct {
 
 	writeMu sync.Mutex // serializes frame writes and closed flag
 	closed  bool       // guarded by writeMu
+
+	// priorWriteDeadline mirrors the write deadline last set by the
+	// DATA path (SetWriteDeadline), so control-frame writers can
+	// install their own fresh deadline and restore this one afterward.
+	// Guarded by writeMu.
+	priorWriteDeadline time.Time
 }
 
 func newConn(nc net.Conn, br *bufio.Reader, maxMessage int64) *Conn {
@@ -62,6 +79,9 @@ func (c *Conn) SetReadDeadline(t time.Time) error {
 // SetWriteDeadline sets the deadline for future Write calls and any
 // currently-blocked Write.
 func (c *Conn) SetWriteDeadline(t time.Time) error {
+	c.writeMu.Lock()
+	c.priorWriteDeadline = t
+	c.writeMu.Unlock()
 	return c.conn.SetWriteDeadline(t)
 }
 
@@ -216,7 +236,7 @@ func (c *Conn) WriteMessage(opcode int, data []byte) error {
 func (c *Conn) Ping() error {
 	var nonce [4]byte
 	rand.Read(nonce[:])
-	return c.withWrite(func() ([]byte, error) {
+	return c.withControlWrite(func() ([]byte, error) {
 		return c.controlFrameFor(opPing, nonce[:]), nil
 	})
 }
@@ -236,7 +256,7 @@ func (c *Conn) controlFrameFor(opcode byte, payload []byte) []byte {
 // writeControl writes a control frame; control payload limits were
 // already validated by the caller.
 func (c *Conn) writeControl(opcode byte, payload []byte) error {
-	return c.withWrite(func() ([]byte, error) {
+	return c.withControlWrite(func() ([]byte, error) {
 		return c.controlFrameFor(opcode, payload), nil
 	})
 }
@@ -272,8 +292,10 @@ func (c *Conn) Close() error {
 	return c.conn.Close()
 }
 
-// withWrite serializes a frame write under the write mutex; it is a
-// no-op returning ErrClosed after the connection has closed.
+// withWrite serializes a DATA-frame write under the write mutex; it is
+// a no-op returning ErrClosed after the connection has closed. No
+// deadline is managed here: the data path's per-message deadline
+// policy (e.g. the writer goroutine's now+8s) stays with the caller.
 func (c *Conn) withWrite(build func() ([]byte, error)) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
@@ -288,8 +310,40 @@ func (c *Conn) withWrite(build func() ([]byte, error)) error {
 	return err
 }
 
+// withControlWrite serializes a CONTROL-frame write under the write
+// mutex with its own fresh deadline, saving and restoring whatever
+// deadline the connection carried (so data-path semantics are
+// unchanged). It is a no-op returning ErrClosed after the connection
+// has closed.
+func (c *Conn) withControlWrite(build func() ([]byte, error)) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if c.closed {
+		return ErrClosed
+	}
+	return c.deadlinedWrite(build)
+}
+
+// deadlinedWrite runs build and writes the frame under a fresh
+// control-write deadline, restoring the data path's tracked deadline
+// afterward so its per-message semantics are unchanged. Caller holds
+// writeMu.
+func (c *Conn) deadlinedWrite(build func() ([]byte, error)) error {
+	prior := c.priorWriteDeadline
+	_ = c.conn.SetWriteDeadline(time.Now().Add(controlWriteTimeout))
+	frame, err := build()
+	if err == nil {
+		_, err = c.conn.Write(frame)
+	}
+	_ = c.conn.SetWriteDeadline(prior)
+	return err
+}
+
 // closeOnce sends the frame produced by build exactly once, marking
-// the connection closed so subsequent writes return ErrClosed.
+// the connection closed so subsequent writes return ErrClosed. The
+// close frame travels under the control-write deadline: inheriting a
+// stale (already-expired) deadline from the idle data path is what
+// turned teardown closes into codeless FINs.
 func (c *Conn) closeOnce(build func() ([]byte, error)) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
@@ -297,12 +351,7 @@ func (c *Conn) closeOnce(build func() ([]byte, error)) error {
 		return ErrClosed
 	}
 	c.closed = true
-	frame, err := build()
-	if err != nil {
-		return err
-	}
-	_, err = c.conn.Write(frame)
-	return err
+	return c.deadlinedWrite(build)
 }
 
 // isControl reports whether opcode is a control opcode.
