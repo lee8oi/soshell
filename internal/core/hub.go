@@ -19,7 +19,7 @@ func NewHub() *Hub {
 }
 
 // Join adds sess to room. It reports the member count prior to the
-// join, so the caller can announce "<user> has connected" when the
+// join, so the caller can send a userjoin typed frame when the
 // room was previously empty or notify existing members.
 func (h *Hub) Join(room string, sess *Session) (existing int) {
 	h.mu.Lock()

@@ -413,8 +413,7 @@ func (srv *Server) ServeWS(w http.ResponseWriter, r *http.Request) {
 	sess.onClose = func() {
 		srv.untrack(sess)
 		if room := sess.Room(); room != "" {
-			srv.Hub.Leave(sess)
-			srv.Hub.Broadcast(room, "", sess.Name()+" has disconnected.", sess)
+		srv.Hub.Leave(sess)
 			srv.Hub.BroadcastTyped(room, Outbound{Type: MsgUserLeave, Data: map[string]string{
 				"Room": room, "User": sess.Name()}}, sess)
 		}
@@ -588,9 +587,8 @@ func (srv *Server) handleResume(sess *Session, token string) {
 	if room := e.LastRoom; room != "" && ValidRoom(room) && sess.Room() == "" {
 		srv.Hub.Join(room, sess)
 		sess.sendEnqueue(Outbound{Type: MsgJoined, Data: map[string]string{"Room": room}})
-		srv.Hub.Broadcast(room, "", u.Name+" has connected.", nil)
 		srv.Hub.BroadcastTyped(room, Outbound{Type: MsgUserJoin, Data: map[string]string{
-			"Room": room, "User": u.Name}}, nil)
+				"Room": room, "User": u.Name}}, nil)
 	}
 	// Reissue AFTER the rejoin so the replacement's LastRoom reflects
 	// it. Detect mint success via the bound token changing; only then

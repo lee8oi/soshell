@@ -195,7 +195,6 @@ func init() {
 					c.Session.SendError("Not connected to a room.")
 					return
 				}
-				c.Hub.Broadcast(room, "", c.Session.Name()+" has disconnected.", nil)
 				c.Hub.BroadcastTyped(room, Outbound{Type: MsgUserLeave, Data: map[string]string{
 					"Room": room, "User": c.Session.Name()}}, nil)
 				c.Session.SendMessage("system", "You left "+room+".")
@@ -334,7 +333,6 @@ func init() {
 				c.Hub.Join(room, c.Session)
 				c.Store.Tokens.TouchRoom(c.Session.resumeTokenOf(), room)
 				c.Session.sendEnqueue(Outbound{Type: MsgJoined, Data: map[string]string{"Room": room}})
-				c.Hub.Broadcast(room, "", c.Session.Name()+" has connected.", nil)
 				c.Hub.BroadcastTyped(room, Outbound{Type: MsgUserJoin, Data: map[string]string{
 					"Room": room, "User": c.Session.Name()}}, nil)
 			},

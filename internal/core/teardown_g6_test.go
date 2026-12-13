@@ -74,7 +74,7 @@ func TestAbruptCloseLogsDisconnected(t *testing.T) {
 // load-bearing assertion targets the REAPED client's own socket: the
 // server must send it a close frame (observer-visible by symmetry).
 // The observer proves server-side teardown by receiving the
-// has-disconnected broadcast only if the reaped session was in the
+// userleave typed frame only if the reaped session was in the
 // same room, so instead the direct proof is: the reaped client's
 // socket receives a close frame with a 1000-family code before EOF —
 // not just a transport-level FIN.
