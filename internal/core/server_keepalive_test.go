@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lee8oi/soshell/internal/ws"
+	"github.com/lee8oi/soshell/ws"
 )
 
 // The keepalive/reap timings are shrunk ONCE for the whole test

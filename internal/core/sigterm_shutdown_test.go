@@ -23,7 +23,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lee8oi/soshell/internal/ws"
+	"github.com/lee8oi/soshell/ws"
 )
 
 // sigtermServer starts a full ServeWS server (as keepaliveServer) and

@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/lee8oi/soshell/internal/core"
-	"github.com/lee8oi/soshell/internal/ws"
+	"github.com/lee8oi/soshell/ws"
 )
 
 // sendJSON writes one JSON-envelope inbound frame (the resume protocol).

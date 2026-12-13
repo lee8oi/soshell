@@ -1,7 +1,7 @@
 // Package ws implements the server side of RFC 6455 (The WebSocket
 // Protocol) using only the Go standard library.
 //
-// It intentionally supports the subset needed by soshell: text and
+// It intentionally supports a focused subset: text and
 // binary messages, ping/pong keepalive, the close handshake, and
 // read/write deadlines. Compression extensions are not negotiated.
 package ws

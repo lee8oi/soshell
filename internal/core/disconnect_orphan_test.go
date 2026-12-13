@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lee8oi/soshell/internal/ws"
+	"github.com/lee8oi/soshell/ws"
 )
 
 // orphanServer starts a raw upgrade server that, per connection,

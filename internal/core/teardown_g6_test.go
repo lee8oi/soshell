@@ -21,7 +21,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lee8oi/soshell/internal/ws"
+	"github.com/lee8oi/soshell/ws"
 )
 
 // g6LogSink swaps the standard logger to a mutex-guarded buffer for

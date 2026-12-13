@@ -16,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/lee8oi/soshell/internal/ws"
+	"github.com/lee8oi/soshell/ws"
 )
 
 // Protocol messages are deliberately semantic (typed fields, no raw
@@ -75,7 +75,7 @@ var (
 type Session struct {
 	// send carries outbound messages; writer() is the only consumer,
 	// guaranteeing one concurrent write per connection as required by
-	// both RFC 6455 and internal/ws.
+	// both RFC 6455 and the ws module.
 	send chan Outbound
 	// control asks the writer goroutine to tear down the connection.
 	control chan uint16

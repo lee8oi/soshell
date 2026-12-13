@@ -8,8 +8,8 @@ build time); check it in-session with `/version`.
 Architecture highlights:
 
 * **Zero-framework WebSocket**: RFC 6455 implemented on the Go
-  standard library (`internal/ws`) — no Gorilla, no third-party
-  transport.
+  standard library (`ws/`, a reusable nested module) — no Gorilla,
+  no third-party transport.
 * **Semantic message protocol**: the server sends typed JSON
   messages (`message`, `info`, `prompt`, `error`, …); the client
   renders via DOM text nodes only, never `innerHTML`. No raw

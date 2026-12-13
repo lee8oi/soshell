@@ -20,7 +20,7 @@ import (
 	"time"
 
 	"github.com/lee8oi/soshell/internal/core"
-	"github.com/lee8oi/soshell/internal/ws"
+	"github.com/lee8oi/soshell/ws"
 )
 
 // harness runs a Server against an httptest listener with its own

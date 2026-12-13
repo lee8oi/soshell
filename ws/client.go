@@ -2,7 +2,7 @@ package ws
 
 // client.go implements the client side of RFC 6455 over a raw URL
 // dial. It exists for tests and local tooling (e.g. exercising a
-// deployed soshell behind the leeforest gateway); the production
+// locally running or deployed server); the production
 // server uses only the Upgrade path.
 
 import (
