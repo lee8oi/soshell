@@ -447,6 +447,16 @@ func (srv *Server) keepalive(sess *Session, conn *ws.Conn, stop <-chan struct{})
 // still falls back to a fresh guest but is told so explicitly — a
 // silent fallback left phantom-logged-in UI state behind (auditor
 // finding F3, amends the original "silent" design).
+//
+// On success a REPLACEMENT token is minted after the rejoin (so its
+// LastRoom reflects the rejoined state) and the reissue frame is
+// enqueued: the client stores the last resume frame it sees, which
+// without the reissue would be the connect-time mint that this
+// handler retires — leaving the client holding a dead token and
+// turning every later resume into reject-churn. On mint failure
+// the presented token stays bound and nothing is deleted
+// (issueResumeToken's best-effort semantics: a live token beats a
+// dead one).
 func (srv *Server) handleResume(sess *Session, token string) {
 	reg := srv.Store.Tokens
 	if token == "" || reg == nil {
@@ -460,9 +470,7 @@ func (srv *Server) handleResume(sess *Session, token string) {
 		sess.SendError("Session could not be restored; connecting as guest.")
 		return
 	}
-	if old := sess.resumeTokenOf(); old != "" && old != token {
-		reg.Delete(old)
-	}
+	old := sess.resumeTokenOf() // the session's connect-time mint
 	// Restore identity: authenticated accounts regain their account;
 	// otherwise the stored (guest) name is restored as a non-auth
 	// identity so guest continuity works.
@@ -483,6 +491,16 @@ func (srv *Server) handleResume(sess *Session, token string) {
 		srv.Hub.Broadcast(room, "", u.Name+" has connected.", nil)
 		srv.Hub.BroadcastTyped(room, Outbound{Type: MsgUserJoin, Data: map[string]string{
 			"Room": room, "User": u.Name}}, nil)
+	}
+	// Reissue AFTER the rejoin so the replacement's LastRoom reflects
+	// it. Detect mint success via the bound token changing; only then
+	// retire the presented token and the connect-mint.
+	sess.issueResumeToken(reg)
+	if after := sess.resumeTokenOf(); after != "" && after != token {
+		reg.Delete(token)
+		if old != "" && old != token && old != after {
+			reg.Delete(old)
+		}
 	}
 }
 
