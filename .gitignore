@@ -8,3 +8,7 @@ data/
 AGENTS.md
 sessions/
 .lumo/
+
+# Local git hooks (item 33): wired via scripts/install-hooks.sh; the
+# DEV GATES convention in sessions/state.md is authoritative.
+hooks/
