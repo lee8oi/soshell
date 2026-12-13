@@ -2,7 +2,8 @@
 
 Soshell is a web-based chat console: a Go server with a
 command-driven, chatroom-style interface served over WebSockets.
-Current version: **0.0.2** (see `VERSION`).
+The running version comes from the `VERSION` file (embedded at
+build time); check it in-session with `/version`.
 
 Architecture highlights:
 
@@ -13,6 +14,11 @@ Architecture highlights:
   messages (`message`, `info`, `prompt`, `error`, …); the client
   renders via DOM text nodes only, never `innerHTML`. No raw
   HTML/CSS crosses the wire.
+* **Session resume**: every session (guest or account) gets a
+  cryptographic resume token stored in `sessionStorage`. Reloads,
+  reconnects, and deploys restore identity and room automatically —
+  sessions survive server restarts via a persisted token registry
+  (7-day sliding expiry; `/logout` unbinds the device).
 * **Stdlib-only user storage**: `internal/core/store.go` persists
   accounts (bcrypt-hashed passwords) to an atomically-written JSON
   file. No embedded database.
@@ -20,8 +26,8 @@ Architecture highlights:
   `127.0.0.1:<port>` for deployment behind the
   [leeforest](https://github.com/lee8oi/leeforest) gateway
   (`soshell.leeforest.dev`), with SIGTERM drain inside the gateway's
-  5s kill window and 25s keepalive pings against its 120s idle
-  timeout.
+  5s kill window, close frames delivered to connected clients on
+  shutdown, and 25s keepalive pings against its 120s idle timeout.
 
 ## Commands
 
@@ -31,7 +37,7 @@ Architecture highlights:
 | `/version` | anywhere | show the running version |
 | `/login <name>` | lobby | log into a registered account (bcrypt, rate-limited) |
 | `/register <name>` | lobby | create an account (interactive prompts) |
-| `/logout` | lobby | return to guest identity |
+| `/logout` | lobby | return to guest identity (unbinds this device's resume token) |
 | `/connect <room>` | lobby | join a room |
 | `/rooms` | lobby | list active rooms |
 | `/clear` | lobby | clear the message view |
@@ -51,6 +57,15 @@ account and per IP (5 strikes, escalating 30s → 15m blocks).
     go test -race ./...
 
 Dependencies: Go 1.27+, `golang.org/x/crypto` (bcrypt only).
+
+The client script has its own parse gate. Before every commit —
+in this checkout it is enforced by a git hook — verify:
+
+    node --check public/scripts.js
+
+Clones don't inherit git hooks; opt in after cloning with:
+
+    scripts/install-hooks.sh
 
 ## Run Locally
 
@@ -72,23 +87,20 @@ Soshell runs as a leeforest child app:
     {
       "hostname": "soshell.leeforest.dev",
       "upstream_port": 8082,
-      "binary_path": "/opt/leeforest/apps/soshell/soshell"
+      "binary_path": "/opt/leeforest/apps/soshell/soshell.sh"
     }
 
+`binary_path` points at the **launcher script**, not the binary
+itself: the gateway spawns children with no CLI arguments, so the
+launcher supplies soshell's flags (listen address, allowed origin,
+data directory, `-trust-proxy`). Deploy is `git push` to the VPS
+bare repo; the post-receive hook builds and signals the gateway.
+Note that the hook's SIGHUP only reloads gateway config — updating
+a running soshell binary requires a SIGTERM on the child process,
+after which the gateway respawns it via the launcher.
+
 The gateway handles TLS termination, subdomain routing, and process
-supervision; see the leeforest `docs/child-app.md`. Start soshell
-with `-origin https://soshell.leeforest.dev -trust-proxy
--data <datadir>` when running behind it.
-
-## Versioning
-
-`VERSION` (embedded at build time via `go:embed`) is the single
-source of truth; `/version` reports it in-session.
-
-* Dev: patch bumps per completed task (0.0.1 → 0.0.2 → …)
-* Stable: minor bumps per release milestone (0.1.0, 0.2.0, …),
-  tagged and published to GitHub
-* 1.0.0: reserved for the full-featured state
+supervision; see the leeforest `docs/child-app.md`.
 
 ## License
 
