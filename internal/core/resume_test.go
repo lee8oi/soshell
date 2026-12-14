@@ -157,3 +157,84 @@ func bytesIndex(haystack []byte, needle string) int {
 	}
 	return -1
 }
+
+// TestSweepOnPersistEvictsExpired verifies item 43: persist sweeps
+// expired tokens from BOTH the in-memory map and diskFormat.Tokens in
+// the same pass, while a live token (slid forward by Verify) survives
+// persist+Verify intact.
+func TestSweepOnPersistEvictsExpired(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "users.json")
+	st, err := OpenUserStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	base := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	now := base
+	st.Tokens.setClock(func() time.Time { return now })
+
+	// Two tokens minted at base (both expiry base+7d): one will lapse,
+	// one gets its window slid forward by Verify.
+	expiredTok, err := st.Tokens.Mint("ghost", false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	liveTok, err := st.Tokens.Mint("alice", true, "lobby")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Slide the live token: at base+3d its expiry becomes base+10d.
+	now = now.Add(3 * 24 * time.Hour)
+	if _, ok := st.Tokens.Verify(liveTok); !ok {
+		t.Fatal("setup: live token must verify")
+	}
+
+	// At base+8d the ghost is past base+7d (expired); alice is still
+	// within base+10d (live). Persist triggers the sweep hook.
+	now = now.Add(5 * 24 * time.Hour)
+	if err := st.Persist(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Memory: expired gone, live present (same pass as the write).
+	st.Tokens.mu.Lock()
+	_, expiredInMem := st.Tokens.entries[hashToken(expiredTok)]
+	_, liveInMem := st.Tokens.entries[hashToken(liveTok)]
+	st.Tokens.mu.Unlock()
+	if expiredInMem {
+		t.Fatal("expired token still in memory after persist")
+	}
+	if !liveInMem {
+		t.Fatal("live token evicted from memory by sweep")
+	}
+
+	// Disk: diskFormat.Tokens must match the memory outcome.
+	blob, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var disk diskFormat
+	if err := json.Unmarshal(blob, &disk); err != nil {
+		t.Fatal(err)
+	}
+	onDisk := make(map[string]bool, len(disk.Tokens))
+	for _, te := range disk.Tokens {
+		onDisk[te.Hash] = true
+	}
+	if onDisk[hashToken(expiredTok)] {
+		t.Fatal("expired token still on disk after persist")
+	}
+	if !onDisk[hashToken(liveTok)] {
+		t.Fatal("live token missing from disk after persist")
+	}
+
+	// Verify cycle: live survives, expired stays dead.
+	if _, ok := st.Tokens.Verify(liveTok); !ok {
+		t.Fatal("live token must survive persist+Verify cycle")
+	}
+	if _, ok := st.Tokens.Verify(expiredTok); ok {
+		t.Fatal("expired token resurrected after sweep")
+	}
+}

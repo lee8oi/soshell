@@ -101,6 +101,7 @@ func (st *UserStore) persistLocked() error {
 	}
 	var tokens []tokenDiskEntry
 	if st.Tokens != nil {
+		st.Tokens.sweepExpired()
 		tokens = st.Tokens.snapshot()
 	}
 	blob, err := json.MarshalIndent(diskFormat{Version: 1, Users: users, Tokens: tokens}, "", "  ")

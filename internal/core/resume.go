@@ -148,6 +148,23 @@ func (r *TokenRegistry) Delete(token string) {
 	}
 }
 
+// sweepExpired evicts entries whose CURRENT expiry has passed. Each
+// entry's expiry is read from the live map at evict time under r.mu —
+// never from a cached snapshot — so a Verify touch racing the sweep is
+// never undone. Called by UserStore.persistLocked before snapshot, so
+// the in-memory map and diskFormat.Tokens are cleaned in the same
+// persist pass.
+func (r *TokenRegistry) sweepExpired() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.now()
+	for hash, e := range r.entries {
+		if now.After(e.Expiry) {
+			delete(r.entries, hash)
+		}
+	}
+}
+
 // snapshot returns the persisted form of all live entries. Called by
 // UserStore.persistLocked, which already holds store.mu.
 func (r *TokenRegistry) snapshot() []tokenDiskEntry {
