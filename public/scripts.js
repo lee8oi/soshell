@@ -135,10 +135,25 @@
 	// MsgError for it, before any user interaction can produce one).
 	var resumePending = false;
 
+	// Reconnect policy: exponential backoff with spam suppression.
+	// The chat log records ONE "Connection lost. Retrying..." line per
+	// outage episode (the open -> closed transition of an established
+	// connection); ongoing retry progress lives in the status area
+	// only. Server-initiated pings keep NAT mappings warm (item 31),
+	// so retries need no extra traffic of their own.
+	var retryMs = 1000;
+	var retryCapMs = 30000;
+	var attempt = 0;
+	var wasOpen = false;
+
 	function connect() {
 		ws = new WebSocket(sockUrl);
 
 		ws.onopen = function () {
+			retryMs = 1000; // backoff resets on a successful connect
+			attempt = 0;
+			wasOpen = true;
+			setStatus(""); // clear any leftover retry status
 			appendLine("msg system", "Connected.");
 			input.focus();
 			// Present the resume token (if any). Absent tokens stay
@@ -165,9 +180,18 @@
 		};
 
 		ws.onclose = function () {
-			appendLine("msg system", "Disconnected.");
 			setInputMask(false);
-			setTimeout(connect, 3000); // retry; pings keep NATs warm server-side
+			if (wasOpen) {
+				// One chat line per outage episode: this close ended an
+				// established connection. Failed dials and later retries
+				// stay out of the chat log — status-only below.
+				appendLine("msg system", "Connection lost. Retrying...");
+			}
+			attempt++;
+			setStatus("Reconnecting... attempt " + attempt);
+			wasOpen = false;
+			setTimeout(connect, retryMs);
+			retryMs = Math.min(retryMs * 2, retryCapMs);
 		};
 
 		ws.onerror = function () {
