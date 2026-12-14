@@ -66,7 +66,7 @@ func TestHandshakeValidation(t *testing.T) {
 			w := httptest.NewRecorder()
 			// httptest recorder does not implement Hijacker; expect
 			// the hijack path to be the failure for valid headers.
-			_, err := Upgrade(w, r, 0)
+			_, err := Upgrade(w, r)
 			if err == nil {
 				t.Errorf("Upgrade succeeded, want error")
 			}
@@ -76,7 +76,7 @@ func TestHandshakeValidation(t *testing.T) {
 
 func TestRoundTrip(t *testing.T) {
 	h := func(w http.ResponseWriter, r *http.Request) {
-		conn, err := Upgrade(w, r, 0)
+		conn, err := Upgrade(w, r)
 		if err != nil {
 			return
 		}
@@ -111,7 +111,7 @@ func TestRoundTrip(t *testing.T) {
 func TestFragmentedMessage(t *testing.T) {
 	done := make(chan string, 1)
 	h := func(w http.ResponseWriter, r *http.Request) {
-		conn, err := Upgrade(w, r, 0)
+		conn, err := Upgrade(w, r)
 		if err != nil {
 			return
 		}
@@ -153,7 +153,7 @@ func TestFragmentedMessage(t *testing.T) {
 func TestUnmaskedClientFrameRejected(t *testing.T) {
 	gotErr := make(chan error, 1)
 	h := func(w http.ResponseWriter, r *http.Request) {
-		conn, err := Upgrade(w, r, 0)
+		conn, err := Upgrade(w, r)
 		if err != nil {
 			return
 		}
@@ -186,7 +186,7 @@ func TestUnmaskedClientFrameRejected(t *testing.T) {
 func TestCloseHandshake(t *testing.T) {
 	gotErr := make(chan error, 1)
 	h := func(w http.ResponseWriter, r *http.Request) {
-		conn, err := Upgrade(w, r, 0)
+		conn, err := Upgrade(w, r)
 		if err != nil {
 			return
 		}
@@ -221,7 +221,7 @@ func TestCloseHandshake(t *testing.T) {
 func TestPingGetsPongEcho(t *testing.T) {
 	gotErr := make(chan error, 1)
 	h := func(w http.ResponseWriter, r *http.Request) {
-		conn, err := Upgrade(w, r, 0)
+		conn, err := Upgrade(w, r)
 		if err != nil {
 			return
 		}

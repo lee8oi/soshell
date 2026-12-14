@@ -80,7 +80,7 @@ func randomMask(mask *[4]byte) {
 
 // dataFrame and controlFrame remain the server-side conveniences used
 // by Conn methods; both delegate to buildFrame.
-func dataFrame(opcode int, payload []byte) []byte {
+func dataFrame(opcode MessageType, payload []byte) []byte {
 	return buildFrame(frameOpts{client: false}, byte(opcode), payload)
 }
 

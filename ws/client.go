@@ -8,6 +8,7 @@ package ws
 import (
 	"bufio"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/base64"
 	"errors"
 	"net"
@@ -19,13 +20,13 @@ import (
 // ErrScheme reports an unsupported URL scheme.
 var ErrScheme = errors.New("ws: URL scheme must be ws or wss")
 
-// ClientDial connects to rawURL (ws://host/path or wss://host/path)
-// and performs the opening handshake, returning the resulting
-// connection. The connection writes masked frames and reads
-// unmasked ones, per RFC 6455 §5.1.
+// ClientDial connects to rawURL (ws://host/path) and performs the
+// opening handshake, returning the resulting connection. The
+// connection writes masked frames and reads unmasked ones, per RFC
+// 6455 §5.1.
 //
-// TLS is not supported by ClientDial (it targets local plain-HTTP
-// testing); use a TLS tunnel separately if needed.
+// ClientDial is plaintext-only (it targets local plain-HTTP testing);
+// for wss:// (or https://) URLs use ClientDialTLS.
 func ClientDial(rawURL string, timeout time.Duration) (*Conn, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
@@ -42,7 +43,7 @@ func ClientDial(rawURL string, timeout time.Duration) (*Conn, error) {
 			host += ":80"
 		}
 	case "wss", "https":
-		return nil, errors.New("ws: ClientDial does not support TLS; use ws:// for local testing")
+		return nil, errors.New("ws: ClientDial does not support TLS; use ClientDialTLS")
 	default:
 		return nil, ErrScheme
 	}
@@ -50,12 +51,61 @@ func ClientDial(rawURL string, timeout time.Duration) (*Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return ClientHandshake(nc, u.Path)
+	return ClientHandshake(nc, u)
+}
+
+// ClientDialTLS connects to rawURL (wss://host/path or https://host/path)
+// and performs the opening handshake over TLS, returning the resulting
+// connection. The TLS session wraps the raw TCP connection before the
+// opening handshake, so the handshake path is shared with ClientDial.
+//
+// When cfg is nil a default *tls.Config is used; when cfg.ServerName is
+// empty it defaults to the URL's host so virtual-host routing works.
+func ClientDialTLS(rawURL string, timeout time.Duration, cfg *tls.Config) (*Conn, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	switch u.Scheme {
+	case "wss", "https":
+	default:
+		return nil, errors.New("ws: ClientDialTLS requires a wss:// or https:// URL")
+	}
+	host := u.Host
+	if !strings.Contains(host, ":") {
+		host += ":443"
+	}
+	nc, err := net.DialTimeout("tcp", host, timeout)
+	if err != nil {
+		return nil, err
+	}
+	if cfg == nil {
+		cfg = &tls.Config{}
+	}
+	if cfg.ServerName == "" {
+		c2 := cfg.Clone()
+		c2.ServerName = hostnameOnly(u.Host)
+		cfg = c2
+	}
+	return ClientHandshake(tls.Client(nc, cfg), u)
+}
+
+// hostnameOnly strips the port from a host:port authority.
+func hostnameOnly(authority string) string {
+	if h, _, err := net.SplitHostPort(authority); err == nil {
+		return h
+	}
+	return authority
 }
 
 // ClientHandshake performs the client opening handshake over an
-// established connection for the given request path.
-func ClientHandshake(nc net.Conn, path string) (*Conn, error) {
+// established connection for the given URL's request path (query
+// string included; a path-less URL defaults to "/").
+func ClientHandshake(nc net.Conn, u *url.URL) (*Conn, error) {
+	path := u.RequestURI()
+	if path == "" {
+		path = "/"
+	}
 	var kb [16]byte
 	if _, err := rand.Read(kb[:]); err != nil {
 		nc.Close()
@@ -63,7 +113,7 @@ func ClientHandshake(nc net.Conn, path string) (*Conn, error) {
 	}
 	key := base64.StdEncoding.EncodeToString(kb[:])
 	req := "GET " + path + " HTTP/1.1\r\n" +
-		"Host: " + nc.RemoteAddr().String() + "\r\n" +
+		"Host: " + u.Host + "\r\n" +
 		"Upgrade: websocket\r\n" +
 		"Connection: Upgrade\r\n" +
 		"Sec-WebSocket-Key: " + key + "\r\n" +

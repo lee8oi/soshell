@@ -89,8 +89,8 @@ func (c *Conn) SetWriteDeadline(t time.Time) error {
 // ping and pong control frames. Text and binary messages are
 // assembled from fragments; control frames interleaved between
 // fragments are handled per RFC 6455 §5.4.
-func (c *Conn) ReadMessage() (int, []byte, error) {
-	pendingType := -1 // opcode of the message being reassembled
+func (c *Conn) ReadMessage() (MessageType, []byte, error) {
+	pendingType := MessageType(-1) // opcode of the message being reassembled
 	var pending []byte
 	for {
 		final, opcode, payload, err := c.readFrame()
@@ -115,6 +115,7 @@ func (c *Conn) ReadMessage() (int, []byte, error) {
 			c.refreshIdle()
 		case opClose:
 			code := uint16(1005) // "no status" placeholder
+			reason := ""
 			switch len(payload) {
 			case 0:
 				// no status body
@@ -122,6 +123,7 @@ func (c *Conn) ReadMessage() (int, []byte, error) {
 				return 0, nil, c.protocolViolation("close frame with 1-byte payload")
 			default:
 				code = binary.BigEndian.Uint16(payload[:2])
+				reason = string(payload[2:])
 				if !validCloseCode(code) {
 					return 0, nil, c.protocolViolation("invalid close code")
 				}
@@ -133,7 +135,7 @@ func (c *Conn) ReadMessage() (int, []byte, error) {
 				return c.controlFrameFor(opClose, body), nil
 			})
 			c.conn.Close()
-			return 0, nil, CloseError{Code: code}
+			return 0, nil, CloseError{Code: code, Reason: reason}
 		case opContinuation:
 			if pendingType == -1 {
 				return 0, nil, c.protocolViolation("continuation without initial frame")
@@ -149,7 +151,7 @@ func (c *Conn) ReadMessage() (int, []byte, error) {
 			if pendingType != -1 {
 				return 0, nil, c.protocolViolation("new data frame during fragmented message")
 			}
-			pendingType = int(opcode)
+			pendingType = MessageType(opcode)
 			pending = payload
 			if int64(len(pending)) > c.maxMessage {
 				return 0, nil, c.protocolViolation("message exceeds maximum size")
@@ -221,7 +223,7 @@ func (c *Conn) readFrame() (final bool, opcode byte, payload []byte, err error) 
 }
 
 // WriteMessage writes a single data message as one unfragmented frame.
-func (c *Conn) WriteMessage(opcode int, data []byte) error {
+func (c *Conn) WriteMessage(opcode MessageType, data []byte) error {
 	if opcode != TextMessage && opcode != BinaryMessage {
 		return c.protocolViolation("WriteMessage: invalid opcode")
 	}
@@ -338,12 +340,17 @@ func (c *Conn) withControlWrite(build func() ([]byte, error)) error {
 // writeMu.
 func (c *Conn) deadlinedWrite(build func() ([]byte, error)) error {
 	prior := c.priorWriteDeadline
-	_ = c.conn.SetWriteDeadline(time.Now().Add(controlWriteTimeout))
+	if err := c.conn.SetWriteDeadline(time.Now().Add(controlWriteTimeout)); err != nil {
+		return err
+	}
 	frame, err := build()
 	if err == nil {
 		_, err = c.conn.Write(frame)
 	}
-	_ = c.conn.SetWriteDeadline(prior)
+	// Restore the data path's deadline; surface a failure to do so too.
+	if rerr := c.conn.SetWriteDeadline(prior); err == nil {
+		err = rerr
+	}
 	return err
 }
 

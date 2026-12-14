@@ -36,7 +36,7 @@ func orphanServer(t *testing.T, build func(sess *Session, store *UserStore)) (*S
 
 	sessCh := make(chan *Session, 1)
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := ws.Upgrade(w, r, 0)
+		conn, err := ws.Upgrade(w, r)
 		if err != nil {
 			return
 		}

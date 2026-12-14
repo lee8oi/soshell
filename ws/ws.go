@@ -10,14 +10,19 @@ import (
 	"crypto/sha1"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 )
 
-// Message types, mirroring RFC 6455 opcodes for complete messages.
+// MessageType identifies a complete data message, mirroring the RFC
+// 6455 opcodes for complete (unfragmented or reassembled) messages.
+type MessageType int
+
+// Message types returned by ReadMessage and accepted by WriteMessage.
 const (
-	TextMessage   = 1
-	BinaryMessage = 2
+	TextMessage   MessageType = 1
+	BinaryMessage MessageType = 2
 )
 
 // Frame opcodes (RFC 6455 §5.2).
@@ -43,11 +48,19 @@ func (e HandshakeError) Error() string { return "ws: bad handshake: " + e.msg }
 
 // CloseError is returned by ReadMessage when the peer closes the
 // connection via a close frame. Echoing the close is handled
-// automatically before the error is returned.
-type CloseError struct{ Code uint16 }
+// automatically before the error is returned. Reason carries the
+// close-frame payload after the 2-byte status code, if any.
+type CloseError struct {
+	Code   uint16
+	Reason string
+}
 
 func (e CloseError) Error() string {
-	return "ws: peer closed connection"
+	s := fmt.Sprintf("ws: peer closed connection (code %d)", e.Code)
+	if e.Reason != "" {
+		s += ": " + e.Reason
+	}
+	return s
 }
 
 // tokenList reports whether a comma separated header value contains
@@ -68,6 +81,23 @@ func acceptKey(key string) string {
 	return base64.StdEncoding.EncodeToString(h[:])
 }
 
+// Option configures Upgrade behavior.
+type Option func(*upgradeConfig)
+
+type upgradeConfig struct {
+	maxMessage int64
+}
+
+// MaxMessage sets the maximum accepted message size in bytes.
+// Non-positive values leave the default (1 MiB) in place.
+func MaxMessage(n int64) Option {
+	return func(c *upgradeConfig) {
+		if n > 0 {
+			c.maxMessage = n
+		}
+	}
+}
+
 // Upgrade performs the server side of the opening handshake and
 // returns the resulting connection. The request must already be routed
 // here for the WebSocket endpoint; Upgrade validates the handshake
@@ -75,7 +105,7 @@ func acceptKey(key string) string {
 //
 // The ResponseWriter must implement http.Hijacker (all net/http
 // server writers do).
-func Upgrade(w http.ResponseWriter, r *http.Request, maxMessage int64) (*Conn, error) {
+func Upgrade(w http.ResponseWriter, r *http.Request, opts ...Option) (*Conn, error) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "websocket: method not allowed", http.StatusMethodNotAllowed)
 		return nil, HandshakeError{"request method is not GET"}
@@ -122,8 +152,9 @@ func Upgrade(w http.ResponseWriter, r *http.Request, maxMessage int64) (*Conn, e
 		return nil, err
 	}
 
-	if maxMessage <= 0 {
-		maxMessage = defaultMaxMessage
+	cfg := upgradeConfig{maxMessage: defaultMaxMessage}
+	for _, opt := range opts {
+		opt(&cfg)
 	}
-	return newConn(netConn, brw.Reader, maxMessage), nil
+	return newConn(netConn, brw.Reader, cfg.maxMessage), nil
 }

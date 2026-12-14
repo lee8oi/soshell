@@ -394,7 +394,7 @@ func (srv *Server) ServeWS(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "origin not allowed", http.StatusForbidden)
 		return
 	}
-	conn, err := ws.Upgrade(w, r, 0)
+	conn, err := ws.Upgrade(w, r)
 	if err != nil {
 		if he, ok := err.(ws.HandshakeError); ok {
 			log.Printf("core: websocket handshake from %s: %v", r.RemoteAddr, he)

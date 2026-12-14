@@ -148,12 +148,12 @@ func (tc *testClient) writeControlFrame(opcode byte, payload []byte) error {
 }
 
 // readMessage reads a server frame (never masked) and returns it.
-func (tc *testClient) readMessage() (int, []byte, error) {
+func (tc *testClient) readMessage() (MessageType, []byte, error) {
 	var hdr [2]byte
 	if _, err := io.ReadFull(tc.br, hdr[:]); err != nil {
 		return 0, nil, err
 	}
-	opcode := int(hdr[0] & 0x0F)
+	opcode := MessageType(hdr[0] & 0x0F)
 	length := int64(hdr[1] & 0x7F)
 	switch length {
 	case 126:
