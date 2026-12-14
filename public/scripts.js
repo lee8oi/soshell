@@ -138,13 +138,21 @@
 	// Reconnect policy: exponential backoff with spam suppression.
 	// The chat log records ONE "Connection lost. Retrying..." line per
 	// outage episode (the open -> closed transition of an established
-	// connection); ongoing retry progress lives in the status area
-	// only. Server-initiated pings keep NAT mappings warm (item 31),
-	// so retries need no extra traffic of their own.
+	// connection) and ONE "Cannot reach server. Retrying..." for a
+	// never-connected tab's first failure; ongoing retry progress
+	// lives in the status area only. Server-initiated pings keep NAT
+	// mappings warm (item 31), so retries need no extra traffic of
+	// their own.
 	var retryMs = 1000;
 	var retryCapMs = 30000;
 	var attempt = 0;
 	var wasOpen = false;
+	// Never-connected tab: the first failed dial emits ONE distinct
+	// chat notice; the latch suppresses chat lines for every later
+	// attempt until a connection finally opens. (everConnected also
+	// keeps later outage episodes on the item 39 path.)
+	var everConnected = false;
+	var firstFailShown = false;
 
 	function connect() {
 		ws = new WebSocket(sockUrl);
@@ -153,6 +161,8 @@
 			retryMs = 1000; // backoff resets on a successful connect
 			attempt = 0;
 			wasOpen = true;
+			everConnected = true; // never-connected latch clears for good
+			firstFailShown = false;
 			setStatus(""); // clear any leftover retry status
 			appendLine("msg system", "Connected.");
 			input.focus();
@@ -186,6 +196,11 @@
 				// established connection. Failed dials and later retries
 				// stay out of the chat log — status-only below.
 				appendLine("msg system", "Connection lost. Retrying...");
+			} else if (!everConnected && !firstFailShown) {
+				// Never-connected tab: one distinct notice on the first
+				// failure, then silence in chat for further attempts.
+				appendLine("msg system", "Cannot reach server. Retrying...");
+				firstFailShown = true;
 			}
 			attempt++;
 			setStatus("Reconnecting... attempt " + attempt);
