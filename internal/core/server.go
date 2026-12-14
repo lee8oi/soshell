@@ -52,6 +52,7 @@ const (
 	MsgUserJoin  = "userjoin"  // Data: {"Room": ..., "User": ...}
 	MsgUserLeave = "userleave" // Data: {"Room": ..., "User": ...}
 	MsgResume    = "resume"    // Data: {"Token": ..., "Name": ...} — session-resume handshake
+	MsgPong      = "pong"      // Data: empty — liveness echo of an inbound ping
 )
 
 // writeTimeout bounds a single outbound frame write; sized against
@@ -413,7 +414,7 @@ func (srv *Server) ServeWS(w http.ResponseWriter, r *http.Request) {
 	sess.onClose = func() {
 		srv.untrack(sess)
 		if room := sess.Room(); room != "" {
-		srv.Hub.Leave(sess)
+			srv.Hub.Leave(sess)
 			srv.Hub.BroadcastTyped(room, Outbound{Type: MsgUserLeave, Data: map[string]string{
 				"Room": room, "User": sess.Name()}}, sess)
 		}
@@ -492,6 +493,15 @@ func (srv *Server) readLoop(ctx *Ctx, sess *Session, conn *ws.Conn) error {
 		if json.Valid(data) {
 			var in Inbound
 			if err := json.Unmarshal(data, &in); err == nil && in.Type != "" {
+				// Client liveness watchdog: echo a ping as a pong, on
+				// the reader goroutine but through the single-writer
+				// send queue. Handled ahead of Route — an explicit
+				// guard, not a reliance on passthrough accident —
+				// and never broadcast to the room.
+				if in.Type == "ping" {
+					sess.sendEnqueue(Outbound{Type: MsgPong, Data: map[string]string{}})
+					continue
+				}
 				// Resume handshake: handled here on the reader goroutine,
 				// ahead of command dispatch, so identity binding is
 				// atomic with connect.
@@ -588,7 +598,7 @@ func (srv *Server) handleResume(sess *Session, token string) {
 		srv.Hub.Join(room, sess)
 		sess.sendEnqueue(Outbound{Type: MsgJoined, Data: map[string]string{"Room": room}})
 		srv.Hub.BroadcastTyped(room, Outbound{Type: MsgUserJoin, Data: map[string]string{
-				"Room": room, "User": u.Name}}, nil)
+			"Room": room, "User": u.Name}}, nil)
 	}
 	// Reissue AFTER the rejoin so the replacement's LastRoom reflects
 	// it. Detect mint success via the bound token changing; only then

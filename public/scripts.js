@@ -82,6 +82,12 @@
 			appendLine("msg" + (data.Kind === "system" ? " system" : ""), text);
 		},
 		status: function (data) { setStatus(data.Text); },
+		pong: function () {
+			// Liveness echo from the server: the watchdog's deadline
+			// extends. No rendering — the handler body is intentionally
+			// empty apart from the watchdog touch.
+			watchdogPongSeen();
+		},
 		prompt: function (data) {
 			appendLine("msg prompt", data.Text);
 			setInputMask(data.Kind === "secure");
@@ -154,6 +160,82 @@
 	var everConnected = false;
 	var firstFailShown = false;
 
+	// Client liveness watchdog: while the socket is OPEN, send a
+	// {"Type":"ping"} every 30s and demand a {"Type":"pong"} within
+	// 60s (a miss spans two cycles). The server answers pings
+	// automatically; a zombie socket never fails on send() (the
+	// kernel buffers it), so absence-of-pong is the only detectable
+	// liveness signal. On a miss, ONE guarded force-close hands the
+	// dead socket to the existing reconnect machine (onclose with
+	// wasOpen=true) — the watchdog has no reconnect pathway of its
+	// own, and backoff/episode/latch semantics stay untouched.
+	var WD_INTERVAL_MS = 30000;
+	var WD_DEADLINE_MS = 60000;
+
+	function logWsEvent(type, detail) {
+		var line = "ws " + type + (detail ? ": " + detail : "");
+		try { console.log(line); } catch (e) { /* noop */ }
+		try {
+			window.__wsEvents = window.__wsEvents || [];
+			window.__wsEvents.push({
+				Time: new Date().toISOString(),
+				Type: type,
+				Detail: detail || ""
+			});
+			if (window.__wsEvents.length > 20) {
+				window.__wsEvents.shift();
+			}
+		} catch (e) { /* private mode hardened */ }
+	}
+
+	var wdPingTimer = null;
+	var wdDeadlineTimer = null;
+	var wdClosing = false;
+
+	function watchdogStop() {
+		if (wdPingTimer !== null) { clearTimeout(wdPingTimer); wdPingTimer = null; }
+		if (wdDeadlineTimer !== null) { clearTimeout(wdDeadlineTimer); wdDeadlineTimer = null; }
+	}
+
+	function watchdogPing() {
+		if (!ws || ws.readyState !== WebSocket.OPEN || wdClosing) {
+			watchdogStop();
+			return;
+		}
+		try {
+			ws.send(JSON.stringify({ Type: "ping", Data: {} }));
+		} catch (e) {
+			// Sending on a broken socket throws; leave detection to
+			// the deadline/onclose machinery.
+		}
+		wdPingTimer = setTimeout(watchdogPing, WD_INTERVAL_MS);
+	}
+
+	function watchdogMissed() {
+		if (!ws || ws.readyState !== WebSocket.OPEN || wdClosing) {
+			watchdogStop();
+			return;
+		}
+		logWsEvent("watchdog-forceclose", "pong deadline " + (WD_DEADLINE_MS / 1000) + "s missed");
+		wdClosing = true;
+		try { ws.close(); } catch (e) { /* already dead */ }
+	}
+
+	function watchdogArm() {
+		wdClosing = false;
+		watchdogStop();
+		if (!ws || ws.readyState !== WebSocket.OPEN) { return; }
+		wdPingTimer = setTimeout(watchdogPing, WD_INTERVAL_MS);
+		wdDeadlineTimer = setTimeout(watchdogMissed, WD_DEADLINE_MS);
+	}
+
+	function watchdogPongSeen() {
+		if (wdDeadlineTimer !== null) {
+			clearTimeout(wdDeadlineTimer);
+			wdDeadlineTimer = setTimeout(watchdogMissed, WD_DEADLINE_MS);
+		}
+	}
+
 	function connect() {
 		ws = new WebSocket(sockUrl);
 
@@ -166,6 +248,8 @@
 			setStatus(""); // clear any leftover retry status
 			appendLine("msg system", "Connected.");
 			input.focus();
+			logWsEvent("open");
+			watchdogArm();
 			// Present the resume token (if any). Absent tokens stay
 			// fully silent (normal first visit); a presented token that
 			// the server rejects gets an explicit error notice.
@@ -189,7 +273,9 @@
 			}
 		};
 
-		ws.onclose = function () {
+		ws.onclose = function (event) {
+			logWsEvent("close", "code=" + event.code + (event.reason ? " reason=" + event.reason : ""));
+			watchdogStop();
 			setInputMask(false);
 			if (wasOpen) {
 				// One chat line per outage episode: this close ended an
@@ -210,6 +296,7 @@
 		};
 
 		ws.onerror = function () {
+			logWsEvent("error");
 			try { ws.close(); } catch (e) { /* noop */ }
 		};
 	}
