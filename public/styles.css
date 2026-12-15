@@ -149,11 +149,12 @@ html {
 #topbar {
 	flex: none;
 	display: flex;
+	flex-wrap: wrap; /* item 57: tab strip wraps to its own line */
 	align-items: center;
 	gap: var(--space-2);
-	padding: var(--space-2) var(--space-3);
+	padding: var(--space-2) var(--space-3) 0; /* tabbar hairline = header edge */
 	background: var(--bg-1);
-	border-bottom: 1px solid var(--border);
+	/* border-bottom lives on #tabbar (last child) — one hairline */
 	font-family: var(--font-sans);
 	line-height: var(--lh-chrome);
 }
@@ -161,6 +162,7 @@ html {
 	font-size: var(--fs-title);
 	font-weight: 600;
 	color: var(--fg-1);
+	margin: 0; /* h1 UA defaults must not inflate the header (item 57) */
 }
 #context-title {
 	font-size: var(--fs-meta);
@@ -191,11 +193,12 @@ html {
 }
 #tabbar {
 	flex: none;
+	width: 100%; /* item 57: forced onto its own wrapped line */
 	display: flex;
 	align-items: flex-end;
 	gap: var(--space-1);
 	min-height: 28px;
-	padding: var(--space-1) var(--space-2) 0;
+	padding: 0 var(--space-2); /* vertical rhythm owned by #topbar */
 	background: var(--bg-1);
 	border-bottom: 1px solid var(--border);
 	font-family: var(--font-sans);
@@ -374,7 +377,7 @@ html {
 @media (max-width: 479px) {
 	#topbar {
 		gap: var(--space-1);
-		padding: var(--space-1) var(--space-2);
+		padding: var(--space-1) var(--space-2) 0;
 	}
 	#topbar .brand {
 		margin-right: auto; /* context title hides below — chips right */
@@ -400,5 +403,36 @@ html {
 	}
 	.secure-cue {
 		max-width: 100%;
+	}
+}
+
+/* ===== Item 57 (cr-a11y): focus visibility + reduced motion.
+   Token values untouched (owner reviews pending). ===== */
+
+/* Keyboard focus must be VISIBLE on every interactive: tabs, panels,
+   composer input, send button, jump pill (JS-created). Accent ring
+   passes UI 3:1 against all four surfaces in both themes (audit:
+   light 4.01-4.97, dark 7.56-9.99). */
+.tab:focus-visible,
+.tab-panel:focus-visible,
+#msg-txt:focus-visible,
+#sendBtn:focus-visible,
+.jump-pill:focus-visible,
+#secure-cue:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 2px;
+}
+
+/* §13-9 / item 55+51: pill and badge (and future chrome) must not
+   animate when the OS asks for reduced motion. No transitions are
+   defined today — this guards current and future rules. */
+@media (prefers-reduced-motion: reduce) {
+	.jump-pill,
+	.badge,
+	.tab,
+	.chip,
+	.secure-cue {
+		transition: none !important;
+		animation: none !important;
 	}
 }

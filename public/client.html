@@ -22,16 +22,19 @@
 	     empty. Both fed by scripts.js. No theme control (Q5). -->
 	<div id="app">
 		<header id="topbar">
-			<span class="brand">soshell</span>
+			<h1 class="brand">soshell</h1>
 			<span id="context-title">Lobby</span>
 			<span id="status-box" class="chip chip-status"></span>
 			<span id="identity-chip" class="chip chip-identity" hidden></span>
+			<!-- Tab strip lives inside the banner landmark (item 57:
+			     nav[role=tablist] alone is not a landmark and trips
+			     axe's region rule; nesting keeps every bind point). -->
+			<nav id="tabbar" role="tablist" aria-label="Tabs">
+				<button type="button" class="tab" role="tab" id="tab-status"
+					aria-selected="true" aria-controls="panel-status"
+					tabindex="0" data-tab-id="status">Status</button>
+			</nav>
 		</header>
-		<nav id="tabbar" role="tablist" aria-label="Tabs">
-			<button type="button" class="tab" role="tab" id="tab-status"
-				aria-selected="true" aria-controls="panel-status"
-				tabindex="0" data-tab-id="status">Status</button>
-		</nav>
 		<main id="stage">
 			<section class="tab-panel" id="panel-status" role="tabpanel"
 				aria-labelledby="tab-status" tabindex="0">
@@ -44,7 +47,7 @@
 			     driven by scripts.js setInputMask. -->
 			<div id="secure-cue" class="secure-cue" hidden>&#128274; enter password</div>
 			<form id="input-box" autocomplete="off">
-				<input id="msg-txt" type="text" autofocus />
+				<input id="msg-txt" type="text" aria-label="Message" autofocus />
 				<input type="submit" id="sendBtn" value="send" />
 			</form>
 		</footer>
