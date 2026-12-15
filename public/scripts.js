@@ -124,7 +124,7 @@
 		panel.hidden = true;
 		var log = document.createElement("div");
 		log.className = "msg-log";
-		log.setAttribute("aria-live", "polite");
+		// aria-live is owned by activateTab (§11: active panel only).
 		log.setAttribute("data-log", id);
 		panel.appendChild(log);
 
@@ -186,8 +186,14 @@
 			var sel = t.id === id;
 			t.btn.setAttribute("aria-selected", sel ? "true" : "false");
 			t.btn.tabIndex = sel ? 0 : -1;
-			if (sel) { t.panel.removeAttribute("hidden"); }
-			else { t.panel.setAttribute("hidden", ""); }
+			if (sel) {
+				t.panel.removeAttribute("hidden");
+				// §11/F16: aria-live rides the ACTIVE panel only.
+				t.log.setAttribute("aria-live", "polite");
+			} else {
+				t.panel.setAttribute("hidden", "");
+				t.log.setAttribute("aria-live", "off");
+			}
 		}
 		clearBadge(id);
 	}
@@ -243,15 +249,39 @@
 		log.scrollTop = log.scrollHeight;
 	}
 
+	// formatStamp: compact local HH:MM for the §11 arrival gutter.
+	// §11 omits a format; this follows the todo default (owner
+	// review at batch). Stamped at frame-processing time (Q2).
+	function formatStamp(d) {
+		return String(d.getHours()).padStart(2, "0") + ":" +
+			String(d.getMinutes()).padStart(2, "0");
+	}
+
 	// appendLine adds a div with class cls to the target tab's log
-	// ("status" | "room" | "active"). Lines landing on a non-active
-	// tab bump its unread badge; active-tab lines scroll to bottom.
-	function appendLine(cls, text, target) {
+	// ("status" | "room" | "active"). Optional author (server From)
+	// renders as the accent segment (§11); every line carries a
+	// client-side arrival stamp (Q2 — local clock, right gutter).
+	// Lines landing on a non-active tab bump its unread badge;
+	// active-tab lines scroll to bottom. Routing targets unchanged.
+	function appendLine(cls, text, target, author) {
 		if (typeof text !== "string" || text === "") { return; }
 		var tab = resolveTarget(target);
 		var div = document.createElement("div");
 		div.className = cls;
-		div.textContent = text;
+		if (author) {
+			var a = document.createElement("span");
+			a.className = "msg-author";
+			a.textContent = "[" + author + "]";
+			div.appendChild(a);
+		}
+		var body = document.createElement("span");
+		body.className = "msg-body";
+		body.textContent = text;
+		div.appendChild(body);
+		var ts = document.createElement("span");
+		ts.className = "ts";
+		ts.textContent = formatStamp(new Date());
+		div.appendChild(ts);
 		tab.log.appendChild(div);
 		if (tab.id === activeTabId) {
 			scrollToBottom(tab.log);
@@ -274,15 +304,14 @@
 
 	var handlers = {
 		message: function (data) {
-			var text;
 			if (data.From) {
-				// Room chat -> the live room tab (Q1 routing).
-				text = "[" + data.From + "] " + (data.Text || "");
-				appendLine("msg", text, "room");
+				// Room chat -> the live room tab (Q1 routing);
+				// author passed separately for the §11 accent segment.
+				appendLine("msg", data.Text || "", "room", data.From);
 				return;
 			}
 			// System lines -> Status (Q1: system traffic own tab).
-			text = data.Text || "";
+			var text = data.Text || "";
 			// /disconnect emits NO typed `left` frame (commands.go
 			// sends only this system line) — recognize it so the live
 			// room tab is removed per §7. Wording is fixed server-side.

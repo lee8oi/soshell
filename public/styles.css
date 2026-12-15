@@ -104,8 +104,36 @@ html {
 	height: 100%;
 	overflow: hidden;
 }
+/* ===== §11 message kinds + arrival stamps (item 54). ===== */
 .msg {
+	display: flex;
+	align-items: baseline;
+	gap: var(--space-2);
 	padding: 0 10px 0 10px;
+}
+.msg-body {
+	flex: 1;
+	min-width: 0;
+	overflow-wrap: anywhere; /* F6: long words/URLs wrap at boundaries */
+}
+.msg-author {
+	flex-shrink: 0;
+	color: var(--accent); /* §11: author segment accent */
+}
+.msg.system {
+	color: var(--fg-2);
+	font-style: italic;
+}
+.msg.error {
+	color: var(--danger);
+}
+.msg.info {
+	color: var(--info);
+}
+.ts {
+	flex-shrink: 0;
+	color: var(--fg-3);
+	font-size: var(--fs-meta);
 }
 /* ===== Item 50 (cr-shell): §6 app shell — consuming rules only.
    Flex column filling the viewport; header/nav/main/footer regions;
@@ -232,7 +260,7 @@ html {
 	min-height: 0;
 	overflow-y: auto;
 	overflow-x: hidden;
-	word-break: break-all; /* item 54 swaps to overflow-wrap */
+	overflow-wrap: anywhere; /* §11/F6: replaces word-break: break-all */
 	color: var(--fg-1);
 	background: var(--bg-1);
 	padding: var(--space-2) 0;
