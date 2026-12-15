@@ -98,6 +98,7 @@
 			unread: 0, room: ""
 		};
 		tabOrder.push("status");
+		watchScroll(tabs.status);
 	}
 
 	function ensureRoomTab(room) {
@@ -138,6 +139,7 @@
 		};
 		tabs[id] = rec;
 		tabOrder.push(id);
+		watchScroll(rec);
 		return rec;
 	}
 
@@ -196,6 +198,7 @@
 			}
 		}
 		clearBadge(id);
+		updateJumpPill(); // §10: pill reflects the newly-active panel
 	}
 
 	// resolveTarget maps a routing keyword to a live tab record.
@@ -257,12 +260,58 @@
 			String(d.getMinutes()).padStart(2, "0");
 	}
 
+	// ===== §10 scroll manager (item 55) =====
+	// Pin state is DERIVED from the active log's scroll position
+	// (within PIN_PX of bottom = pinned) — no stored flag, so the
+	// preserved per-tab DOM (item 51) carries scroll state across
+	// switches for free.
+	var PIN_PX = 40; // §10: "within ~40px of bottom"
+
+	function distanceFromBottom(log) {
+		return log.scrollHeight - log.scrollTop - log.clientHeight;
+	}
+
+	function isPinned(log) {
+		return distanceFromBottom(log) <= PIN_PX;
+	}
+
+	// Jump-to-latest pill (§10): one element over the stage, driven
+	// by the ACTIVE panel only — the within-tab analog of §7's
+	// unread badges (which remain inactive-tab-only, untouched).
+	var jumpPill = document.createElement("button");
+	jumpPill.type = "button";
+	jumpPill.id = "jump-pill";
+	jumpPill.className = "jump-pill";
+	jumpPill.textContent = "Jump to latest ↓";
+	jumpPill.hidden = true;
+	stage.appendChild(jumpPill);
+	jumpPill.addEventListener("click", function () {
+		var t = tabs[activeTabId];
+		if (t) { scrollToBottom(t.log); }
+		jumpPill.hidden = true; // re-pinned (scroll event re-confirms)
+	});
+
+	function updateJumpPill() {
+		var t = tabs[activeTabId];
+		jumpPill.hidden = !t || isPinned(t.log);
+	}
+
+	// watchScroll keeps the pill honest during manual scrolling of
+	// the active panel; inactive panels never drive the pill.
+	function watchScroll(tabRec) {
+		tabRec.log.addEventListener("scroll", function () {
+			if (tabRec.id === activeTabId) { updateJumpPill(); }
+		});
+	}
+
 	// appendLine adds a div with class cls to the target tab's log
 	// ("status" | "room" | "active"). Optional author (server From)
 	// renders as the accent segment (§11); every line carries a
 	// client-side arrival stamp (Q2 — local clock, right gutter).
 	// Lines landing on a non-active tab bump its unread badge;
-	// active-tab lines scroll to bottom. Routing targets unchanged.
+	// active-tab lines auto-scroll ONLY while pinned (§10) — an
+	// unpinned view is never yanked; the pill surfaces instead.
+	// Routing targets unchanged.
 	function appendLine(cls, text, target, author) {
 		if (typeof text !== "string" || text === "") { return; }
 		var tab = resolveTarget(target);
@@ -282,9 +331,12 @@
 		ts.className = "ts";
 		ts.textContent = formatStamp(new Date());
 		div.appendChild(ts);
+		// §10: pin check BEFORE the append (new line grows the gap).
+		var pinnedBefore = tab.id === activeTabId && isPinned(tab.log);
 		tab.log.appendChild(div);
 		if (tab.id === activeTabId) {
-			scrollToBottom(tab.log);
+			if (pinnedBefore) { scrollToBottom(tab.log); }
+			updateJumpPill();
 		} else {
 			bumpUnread(tab.id);
 		}

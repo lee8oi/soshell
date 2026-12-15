@@ -245,6 +245,7 @@ html {
 	display: flex;
 	flex-direction: column;
 	background: var(--bg-1);
+	position: relative; /* anchors the §10 jump pill (item 55) */
 }
 .tab-panel {
 	flex: 1;
@@ -254,6 +255,27 @@ html {
 }
 .tab-panel[hidden] {
 	display: none; /* inactive panels keep DOM + scroll position */
+}
+/* §10 jump-to-latest pill (item 55; first --shadow-pill consumer —
+   value eyeballed live per item 49's flag). */
+.jump-pill {
+	position: absolute;
+	right: var(--space-4);
+	bottom: var(--space-4);
+	z-index: 5;
+	padding: var(--space-1) var(--space-4);
+	background: var(--bg-3);
+	color: var(--fg-1);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-pill);
+	box-shadow: var(--shadow-pill);
+	font-family: var(--font-sans);
+	font-size: var(--fs-meta);
+	line-height: var(--lh-chrome);
+	cursor: pointer;
+}
+.jump-pill[hidden] {
+	display: none;
 }
 .msg-log {
 	flex: 1;
