@@ -206,6 +206,7 @@ html {
 	display: inline-flex;
 	align-items: center;
 	gap: var(--space-1);
+	flex-shrink: 0; /* never compress — #tabbar scrolls instead */
 	padding: var(--space-1) var(--space-3);
 	background: var(--bg-2);
 	color: var(--fg-2);
@@ -347,4 +348,57 @@ html {
 	font-family: var(--font-sans);
 	line-height: var(--lh-chrome);
 	cursor: pointer;
+}
+/* ===== Item 56 (cr-responsive): breakpoints per §6 + §13-8.
+   Tablet (768-1023) intentionally has no extra rules — the
+   full-bleed default covers it. Tokens only; scripts.js untouched. ===== */
+
+/* ≥1024 desktop: max-width column (item 50 shipped full-bleed;
+   1024 matches the legacy #main column — §6 does not specced a
+   value, noted for owner review). */
+@media (min-width: 1024px) {
+	#app {
+		max-width: 1024px;
+		margin: 0 auto;
+		border-left: 1px solid var(--border);
+		border-right: 1px solid var(--border);
+	}
+}
+
+/* <480 mobile: header condensation + control tightening.
+   Connection chip collapses to a warn DOT (CSS-only: font-size 0
+   hides the retry text, the chip box itself becomes the dot).
+   Identity chip keeps ellipsis truncation — true avatar-initials
+   need the name parsed in scripts.js (out of item-56 scope;
+   flagged in close-out). */
+@media (max-width: 479px) {
+	#topbar {
+		gap: var(--space-1);
+		padding: var(--space-1) var(--space-2);
+	}
+	#topbar .brand {
+		margin-right: auto; /* context title hides below — chips right */
+	}
+	#context-title {
+		display: none;
+	}
+	#identity-chip {
+		max-width: 26vw;
+	}
+	#status-box:not([hidden]) {
+		font-size: 0; /* retry text out; box becomes the dot */
+		width: var(--fs-meta);
+		height: var(--fs-meta);
+		padding: 0;
+		line-height: 0;
+		background: var(--warn);
+		border-color: var(--warn);
+	}
+	.jump-pill {
+		right: var(--space-2);
+		bottom: var(--space-2);
+	}
+	.secure-cue {
+		max-width: 100%;
+	}
 }
