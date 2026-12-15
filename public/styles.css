@@ -104,53 +104,133 @@ html {
 	height: 100%;
 	overflow: hidden;
 }
-#main {
-	width: 100%;
-	max-width: 1024px;
-	margin-right: auto;
-	margin-left: auto;
-	height: 100%;
-	background: var(--bg-1);
-}
-#status-box {
-	width: 100%;
-	height: 25px;
-	text-align: center;
-	font-family: var(--font-mono);
-}
-#input-box {
-	background: var(--bg-2);
-	border: 3px inset var(--border);
-	margin: 5px 10px 0px 10px;
-	border-radius: var(--radius-control);
-	max-width:1000px;
-	overflow: hidden;
-}
 .msg {
 	padding: 0 10px 0 10px;
 }
-#msg-txt {
-	background: var(--bg-2);
+/* ===== Item 50 (cr-shell): §6 app shell — consuming rules only.
+   Flex column filling the viewport; header/nav/main/footer regions;
+   NO calc-height math — heights fall out of the flex chain and
+   min-height: 0. Scrolling lives on #msg-list. ===== */
+#app {
+	display: flex;
+	flex-direction: column;
+	height: 100vh;
+	height: 100dvh; /* §6/§9: dynamic viewport tracks mobile toolbars */
+	background: var(--bg-0);
+}
+#topbar {
+	flex: none;
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	padding: var(--space-2) var(--space-3);
+	background: var(--bg-1);
+	border-bottom: 1px solid var(--border);
+	font-family: var(--font-sans);
+	line-height: var(--lh-chrome);
+}
+#topbar .brand {
+	font-size: var(--fs-title);
+	font-weight: 600;
 	color: var(--fg-1);
-	width: calc(100% - 60px);
-	padding-left: 5px;
+}
+#context-title {
+	font-size: var(--fs-meta);
+	color: var(--fg-2);
+	margin-right: auto; /* push chips to the trailing edge */
+}
+.chip {
+	display: inline-block;
+	padding: 2px var(--space-2);
+	border-radius: var(--radius-pill);
+	background: var(--bg-2);
+	border: 1px solid var(--border);
+	font-size: var(--fs-meta);
+	line-height: var(--lh-chrome);
+	color: var(--fg-1);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	max-width: 40vw;
+}
+.chip[hidden] {
+	display: none; /* .chip's display must not defeat [hidden] */
+}
+#status-box {
+	/* scripts.js setStatus target — chip presentation only; state
+	   colors and per-concern rewiring arrive in item 51. */
+	font-family: var(--font-mono);
+}
+#tabbar {
+	flex: none;
+	display: flex;
+	align-items: center;
+	gap: var(--space-1);
+	min-height: 28px;
+	padding: var(--space-1) var(--space-2);
+	background: var(--bg-1);
+	border-bottom: 1px solid var(--border);
+	font-family: var(--font-sans);
+	font-size: var(--fs-meta);
+}
+#stage {
+	flex: 1;
+	min-height: 0; /* §6: main owns the scroll chain */
+	display: flex;
+	flex-direction: column;
+	background: var(--bg-1);
+}
+.tab-panel {
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
 }
 #msg-list {
-	border: 3px inset var(--border);
-	overflow: auto;
+	flex: 1;
+	min-height: 0;
+	overflow-y: auto;
 	overflow-x: hidden;
-	word-break:  break-all;
-	border-radius: var(--radius-control);
+	word-break: break-all; /* item 54 swaps to overflow-wrap */
 	color: var(--fg-1);
 	background: var(--bg-1);
-	max-width:1024px;
-	margin-left: 10px;
-	margin-right: 7px;
-	height: calc(100% - 75px);
+	padding: var(--space-2) 0;
+}
+#composer {
+	flex: none;
+	padding: var(--space-2) var(--space-3);
+	background: var(--bg-2);
+	border-top: 1px solid var(--border);
+	font-family: var(--font-sans);
+}
+#input-box {
+	display: flex;
+	gap: var(--space-2);
+	background: transparent;
+	border: none;
+	margin: 0;
+	max-width: none;
+	overflow: visible;
+	border-radius: 0;
+}
+#msg-txt {
+	flex: 1;
+	min-width: 0;
+	background: var(--bg-1);
+	color: var(--fg-1);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-control);
+	padding: var(--space-1) var(--space-2);
+	font-family: var(--font-mono);
+	font-size: var(--fs-body);
 }
 #sendBtn {
 	color: var(--fg-1);
 	background: var(--bg-2);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-control);
+	padding: var(--space-1) var(--space-4);
 	font-family: var(--font-sans);
 	line-height: var(--lh-chrome);
+	cursor: pointer;
 }

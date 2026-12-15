@@ -13,13 +13,31 @@
 	<link rel="stylesheet" type="text/css" href="/public/styles.css">
 </head>
 <body>
-	<div id="main">
-		<div id="status-box"></div>
-		<div id="msg-list" aria-live="polite"></div>
-		<form id="input-box" autocomplete="off">
-			<input id="msg-txt" type="text" autofocus />
-			<input type="submit" id="sendBtn" value="send" />
-		</form>
+	<!-- §6 app shell: flex column, 100dvh; header/nav/main/footer.
+	     Item 50: structure + visual chips only — no tab logic yet
+	     (item 51), no secure cue (item 52), no theme control (Q5
+	     auto-only). scripts.js bind points kept: #status-box (still
+	     receives setStatus text — chip-styled here, rewired in 51),
+	     #msg-list, #input-box, #msg-txt. -->
+	<div id="app">
+		<header id="topbar">
+			<span class="brand">soshell</span>
+			<span id="context-title">Lobby</span>
+			<span id="status-box" class="chip chip-status"></span>
+			<span id="identity-chip" class="chip chip-identity" hidden></span>
+		</header>
+		<nav id="tabbar" role="tablist" aria-label="Tabs"></nav>
+		<main id="stage">
+			<section class="tab-panel" role="tabpanel" aria-label="Session">
+				<div id="msg-list" aria-live="polite"></div>
+			</section>
+		</main>
+		<footer id="composer">
+			<form id="input-box" autocomplete="off">
+				<input id="msg-txt" type="text" autofocus />
+				<input type="submit" id="sendBtn" value="send" />
+			</form>
+		</footer>
 	</div>
 	<script src="/public/scripts.js"></script>
 </body>
