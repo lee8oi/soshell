@@ -24,6 +24,21 @@
 	var form = document.getElementById("input-box");
 	var wasPassword = false;
 
+	// Theme (item 49, owner Q5): AUTO-ONLY — data-theme on <html>
+	// mirrors prefers-color-scheme. No toggle, no localStorage.
+	// CSS covers the pre-JS state via @media; this attribute is the
+	// §5 mechanism and carries the live flip on OS theme change.
+	var themeMedia = window.matchMedia("(prefers-color-scheme: dark)");
+	function applyTheme(mq) {
+		document.documentElement.setAttribute("data-theme", mq.matches ? "dark" : "light");
+	}
+	applyTheme(themeMedia);
+	if (typeof themeMedia.addEventListener === "function") {
+		themeMedia.addEventListener("change", applyTheme);
+	} else if (typeof themeMedia.addListener === "function") {
+		themeMedia.addListener(applyTheme); // legacy Safari
+	}
+
 	// Resume token: issued by the server ("resume" message), kept in
 	// sessionStorage so it survives F5 but not tab close (per-tab =
 	// independent sessions in multi-tab).

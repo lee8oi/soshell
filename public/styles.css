@@ -1,8 +1,99 @@
+/* ============================================================
+   Design tokens — master-design.md §5 (item 49, cr-tokens).
+   FOUNDATION: later cr-* items (51-52+) ADD rules that CONSUME
+   these variables; they must not redefine token values here.
+   Theme (owner Q5, 15 Dec): AUTO-ONLY — data-theme on <html>
+   mirrors prefers-color-scheme via matchMedia (scripts.js). No
+   manual toggle, no localStorage. The dark palette appears twice
+   (attribute path + pre-JS @media path) — keep both in sync.
+   ============================================================ */
+
+/* Theme-independent: typography (§5 + owner Q3: sans chrome,
+   mono message text), spacing, shape. */
+:root {
+	--font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+	--font-sans: system-ui, sans-serif;
+	--fs-meta: 12px;
+	--fs-body: 14px;
+	--fs-body-lg: 16px; /* mobile/composer; also iOS focus-zoom guard (F12) */
+	--fs-title: 18px;
+	--lh-messages: 1.5;
+	--lh-chrome: 1.2;
+	--space-1: 4px;
+	--space-2: 8px;
+	--space-3: 12px;
+	--space-4: 16px;
+	--space-5: 24px;
+	--radius-control: 6px;
+	--radius-pill: 999px;
+	/* Single elevation token — jump-to-latest pill only (§5);
+	   executor-chosen neutral, value not specced in the doc. */
+	--shadow-pill: 0 2px 8px rgb(0 0 0 / 0.3);
+}
+
+/* Light palette (§5) — default. */
+:root {
+	color-scheme: light;
+	--bg-0: #f4f5f7;
+	--bg-1: #ffffff;
+	--bg-2: #eef0f3;
+	--bg-3: #e4e7ec;
+	--border: #d8dbe2;
+	--fg-1: #1c2128;
+	--fg-2: #57606a;
+	--fg-3: #8b949e;
+	--accent: #1a7f5a;
+	--info: #0969da;
+	--danger: #cf222e;
+	--warn: #9a6700;
+}
+
+/* Dark palette (§5) — attribute path, set by scripts.js. */
+:root[data-theme="dark"] {
+	color-scheme: dark;
+	--bg-0: #101216;
+	--bg-1: #171a21;
+	--bg-2: #1e222b;
+	--bg-3: #262b36;
+	--border: #2a2f3a;
+	--fg-1: #e8eaf0;
+	--fg-2: #a6adbd;
+	--fg-3: #6b7280;
+	--accent: #3dd68c;
+	--info: #58a6ff;
+	--danger: #e5534b;
+	--warn: #d4a72c;
+}
+
+/* Pre-JS auto state (§5): OS dark + no data-theme yet — dark
+   values must match the attribute block above. */
+@media (prefers-color-scheme: dark) {
+	:root:not([data-theme]) {
+		color-scheme: dark;
+		--bg-0: #101216;
+		--bg-1: #171a21;
+		--bg-2: #1e222b;
+		--bg-3: #262b36;
+		--border: #2a2f3a;
+		--fg-1: #e8eaf0;
+		--fg-2: #a6adbd;
+		--fg-3: #6b7280;
+		--accent: #3dd68c;
+		--info: #58a6ff;
+		--danger: #e5534b;
+		--warn: #d4a72c;
+	}
+}
+
 a {
-	color: white;
+	color: var(--accent);
 }
 body {
-	background: black;
+	background: var(--bg-0);
+	color: var(--fg-1);
+	font-family: var(--font-mono);
+	font-size: var(--fs-body);
+	line-height: var(--lh-messages);
 	overflow: hidden;
 	width: 100%;
     height: 100%;
@@ -19,18 +110,19 @@ html {
 	margin-right: auto;
 	margin-left: auto;
 	height: 100%;
-	background: grey;
+	background: var(--bg-1);
 }
 #status-box {
 	width: 100%;
 	height: 25px;
 	text-align: center;
+	font-family: var(--font-mono);
 }
 #input-box {
-	background: black;
-	border: 3px inset grey;
+	background: var(--bg-2);
+	border: 3px inset var(--border);
 	margin: 5px 10px 0px 10px;
-	border-radius: 5px;
+	border-radius: var(--radius-control);
 	max-width:1000px;
 	overflow: hidden;
 }
@@ -38,25 +130,27 @@ html {
 	padding: 0 10px 0 10px;
 }
 #msg-txt {
-	background: black;
-	color: white;
+	background: var(--bg-2);
+	color: var(--fg-1);
 	width: calc(100% - 60px);
 	padding-left: 5px;
 }
 #msg-list {
-	border: 3px inset grey;
+	border: 3px inset var(--border);
 	overflow: auto;
 	overflow-x: hidden;
 	word-break:  break-all;
-	border-radius: 5px;
-	color: white;
-	background: black;
+	border-radius: var(--radius-control);
+	color: var(--fg-1);
+	background: var(--bg-1);
 	max-width:1024px;
 	margin-left: 10px;
 	margin-right: 7px;
 	height: calc(100% - 75px);
 }
 #sendBtn {
-	color: white;
-	background: black;
+	color: var(--fg-1);
+	background: var(--bg-2);
+	font-family: var(--font-sans);
+	line-height: var(--lh-chrome);
 }
