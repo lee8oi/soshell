@@ -18,11 +18,14 @@
 	var sockUrl = proto + "//" + location.host + "/ws";
 
 	var ws = null;
-	var msgList = document.getElementById("msg-list");
-	var statusBox = document.getElementById("status-box");
 	var input = document.getElementById("msg-txt");
 	var form = document.getElementById("input-box");
 	var wasPassword = false;
+	var tabbar = document.getElementById("tabbar");
+	var stage = document.getElementById("stage");
+	var contextTitle = document.getElementById("context-title");
+	var identityChip = document.getElementById("identity-chip");
+	var connChip = document.getElementById("status-box"); // CONNECTION state only
 
 	// Theme (item 49, owner Q5): AUTO-ONLY — data-theme on <html>
 	// mirrors prefers-color-scheme. No toggle, no localStorage.
@@ -56,26 +59,203 @@
 		} catch (e) { /* private mode: resume disabled */ }
 	}
 
-	function scrollToBottom() {
-		msgList.scrollTop = msgList.scrollHeight;
+	// ===== §7 tab system (item 51) =====
+	// Registry: id -> { id, kind, title, btn, panel, log, badge,
+	// unread, room }. Multi-tab-ready: routing resolves the target
+	// record per frame; under today's one-room-per-session protocol
+	// at most one room tab exists, but nothing here assumes that.
+	// Routing table (owner Q1 supersedes §7's history model):
+	//   room chat (From)        -> room tab (fallback: Status)
+	//   system/info/error lines -> Status
+	//   direct prompts          -> active tab (interactive)
+	//   identity/connection     -> header chips (not tabs)
+	var tabs = {};
+	var tabOrder = []; // visual order; Status pinned first
+	var activeTabId = null;
+	var currentRoom = ""; // set on joined, cleared on left
+
+	function roomTabId(room) {
+		return "room-" + String(room).replace(/[^A-Za-z0-9_-]/g, "_");
 	}
 
-	// appendLine adds a div with class cls containing text.
-	function appendLine(cls, text) {
-		if (typeof text !== "string" || text === "") { return; }
-		var div = document.createElement("div");
-		div.className = cls;
-		div.textContent = text;
-		msgList.appendChild(div);
-		scrollToBottom();
+	function makeBadge() {
+		var b = document.createElement("span");
+		b.className = "badge";
+		b.hidden = true;
+		return b;
 	}
 
-	function setStatus(text) {
-		while (statusBox.firstChild) { statusBox.removeChild(statusBox.firstChild); }
+	function bootstrapStatusTab() {
+		var btn = document.getElementById("tab-status");
+		var panel = document.getElementById("panel-status");
+		var log = panel.querySelector(".msg-log");
+		var badge = makeBadge();
+		btn.appendChild(badge);
+		tabs.status = {
+			id: "status", kind: "status", title: "Status",
+			btn: btn, panel: panel, log: log, badge: badge,
+			unread: 0, room: ""
+		};
+		tabOrder.push("status");
+	}
+
+	function ensureRoomTab(room) {
+		var id = roomTabId(room);
+		if (tabs[id]) { return tabs[id]; }
+		var btn = document.createElement("button");
+		btn.type = "button";
+		btn.className = "tab";
+		btn.setAttribute("role", "tab");
+		btn.id = "tab-" + id;
+		btn.setAttribute("aria-controls", "panel-" + id);
+		btn.setAttribute("data-tab-id", id);
+		btn.tabIndex = -1;
+		btn.appendChild(document.createTextNode(room));
+		var badge = makeBadge();
+		btn.appendChild(badge);
+
+		var panel = document.createElement("section");
+		panel.className = "tab-panel";
+		panel.id = "panel-" + id;
+		panel.setAttribute("role", "tabpanel");
+		panel.setAttribute("aria-labelledby", "tab-" + id);
+		panel.tabIndex = 0;
+		panel.hidden = true;
+		var log = document.createElement("div");
+		log.className = "msg-log";
+		log.setAttribute("aria-live", "polite");
+		log.setAttribute("data-log", id);
+		panel.appendChild(log);
+
+		tabbar.appendChild(btn);
+		stage.appendChild(panel);
+
+		var rec = {
+			id: id, kind: "room", title: room,
+			btn: btn, panel: panel, log: log, badge: badge,
+			unread: 0, room: room
+		};
+		tabs[id] = rec;
+		tabOrder.push(id);
+		return rec;
+	}
+
+	function removeRoomTab(room) {
+		var id = roomTabId(room);
+		var t = tabs[id];
+		if (!t) { return; }
+		if (t.btn.parentNode) { t.btn.parentNode.removeChild(t.btn); }
+		if (t.panel.parentNode) { t.panel.parentNode.removeChild(t.panel); }
+		delete tabs[id];
+		var idx = tabOrder.indexOf(id);
+		if (idx >= 0) { tabOrder.splice(idx, 1); }
+		if (activeTabId === id) { activateTab("status"); }
+	}
+
+	// handleRoomLeft: leave-side cleanup (§7 — live tabs removed on
+	// left, no history). Shared by the typed `left` handler and the
+	// "You left ..." system-line recognition.
+	function handleRoomLeft(room) {
+		if (currentRoom === room) { currentRoom = ""; }
+		removeRoomTab(room);
+		setContext("Lobby");
+	}
+
+	function clearBadge(id) {
+		var t = tabs[id];
+		if (!t) { return; }
+		t.unread = 0;
+		t.badge.hidden = true;
+		t.badge.textContent = "";
+	}
+
+	function bumpUnread(id) {
+		var t = tabs[id];
+		if (!t || id === activeTabId) { return; }
+		t.unread++;
+		t.badge.textContent = String(t.unread);
+		t.badge.hidden = false;
+	}
+
+	function activateTab(id) {
+		if (!tabs[id]) { return; }
+		activeTabId = id;
+		for (var i = 0; i < tabOrder.length; i++) {
+			var t = tabs[tabOrder[i]];
+			var sel = t.id === id;
+			t.btn.setAttribute("aria-selected", sel ? "true" : "false");
+			t.btn.tabIndex = sel ? 0 : -1;
+			if (sel) { t.panel.removeAttribute("hidden"); }
+			else { t.panel.setAttribute("hidden", ""); }
+		}
+		clearBadge(id);
+	}
+
+	// resolveTarget maps a routing keyword to a live tab record.
+	function resolveTarget(target) {
+		if (target === "active") {
+			return tabs[activeTabId] || tabs.status;
+		}
+		if (target === "room") {
+			var id = currentRoom ? roomTabId(currentRoom) : "";
+			if (id && tabs[id]) { return tabs[id]; }
+			return tabs.status; // no live room tab — safety fallback
+		}
+		return tabs.status;
+	}
+
+	function setContext(title) {
+		contextTitle.textContent = title;
+	}
+
+	// Identity chip (split from the old combined status-box, item 51):
+	// display name from login/resume/logout — NOT connection state.
+	function setIdentity(name) {
+		while (identityChip.firstChild) {
+			identityChip.removeChild(identityChip.firstChild);
+		}
+		if (name) {
+			var b = document.createElement("b");
+			b.textContent = name;
+			identityChip.appendChild(b);
+			identityChip.hidden = false;
+		} else {
+			identityChip.hidden = true;
+		}
+	}
+
+	// Connection chip: retry notices only (reconnect machine output).
+	// Hidden while connected (empty = nothing to show).
+	function setConnStatus(text) {
+		while (connChip.firstChild) { connChip.removeChild(connChip.firstChild); }
 		if (text) {
 			var b = document.createElement("b");
 			b.textContent = text;
-			statusBox.appendChild(b);
+			connChip.appendChild(b);
+			connChip.hidden = false;
+		} else {
+			connChip.hidden = true;
+		}
+	}
+
+	function scrollToBottom(log) {
+		log.scrollTop = log.scrollHeight;
+	}
+
+	// appendLine adds a div with class cls to the target tab's log
+	// ("status" | "room" | "active"). Lines landing on a non-active
+	// tab bump its unread badge; active-tab lines scroll to bottom.
+	function appendLine(cls, text, target) {
+		if (typeof text !== "string" || text === "") { return; }
+		var tab = resolveTarget(target);
+		var div = document.createElement("div");
+		div.className = cls;
+		div.textContent = text;
+		tab.log.appendChild(div);
+		if (tab.id === activeTabId) {
+			scrollToBottom(tab.log);
+		} else {
+			bumpUnread(tab.id);
 		}
 	}
 
@@ -90,13 +270,21 @@
 		message: function (data) {
 			var text;
 			if (data.From) {
+				// Room chat -> the live room tab (Q1 routing).
 				text = "[" + data.From + "] " + (data.Text || "");
-			} else {
-				text = data.Text || "";
+				appendLine("msg", text, "room");
+				return;
 			}
-			appendLine("msg" + (data.Kind === "system" ? " system" : ""), text);
+			// System lines -> Status (Q1: system traffic own tab).
+			text = data.Text || "";
+			// /disconnect emits NO typed `left` frame (commands.go
+			// sends only this system line) — recognize it so the live
+			// room tab is removed per §7. Wording is fixed server-side.
+			var m = data.Kind === "system" ? /^You left (.+)\.$/.exec(text) : null;
+			appendLine("msg" + (data.Kind === "system" ? " system" : ""), text, "status");
+			if (m) { handleRoomLeft(m[1]); }
 		},
-		status: function (data) { setStatus(data.Text); },
+		status: function (data) { setIdentity(data.Text); },
 		pong: function () {
 			// Liveness echo from the server: the watchdog's deadline
 			// extends. No rendering — the handler body is intentionally
@@ -104,16 +292,17 @@
 			watchdogPongSeen();
 		},
 		prompt: function (data) {
-			appendLine("msg prompt", data.Text);
+			// Direct prompt: interactive, lands where the user is.
+			appendLine("msg prompt", data.Text, "active");
 			setInputMask(data.Kind === "secure");
 		},
 		info: function (data) {
 			Object.keys(data).forEach(function (k) {
-				appendLine("msg info", k === "Text" ? data[k] : k + ": " + data[k]);
+				appendLine("msg info", k === "Text" ? data[k] : k + ": " + data[k], "status");
 			});
 		},
 		error: function (data) {
-			appendLine("msg error", data.Text);
+			appendLine("msg error", data.Text, "status");
 			// Resume-rejection notice: only the EXACT server rejection
 			// clears stored identity/token (auditor LOW, 15 Dec —
 			// narrowed from "any error while resumePending", which
@@ -121,33 +310,47 @@
 			if (resumePending && data.Text &&
 					data.Text.indexOf("could not be restored") !== -1) {
 				resumePending = false;
-				setStatus("");
+				setIdentity("");
 				setToken(""); // drop the rejected token; stop re-presenting it
 			}
 		},
 		clear: function () {
-			while (msgList.firstChild) { msgList.removeChild(msgList.firstChild); }
+			var t = tabs[activeTabId] || tabs.status;
+			while (t.log.firstChild) { t.log.removeChild(t.log.firstChild); }
 		},
-		login: function (data) { setStatus(data.Name); },
+		login: function (data) { setIdentity(data.Name); },
 		logout: function (data) {
-			setStatus("");
+			setIdentity("");
 			setToken(""); // /logout unbinds this device
 		},
-		joined: function (data) { appendLine("msg system", "Connected to " + data.Room + "."); },
-		left: function (data) { appendLine("msg system", "Left " + data.Room + "."); },
+		joined: function (data) {
+			appendLine("msg system", "Connected to " + data.Room + ".", "status");
+			// Live room tab: created on join, activated for the user.
+			ensureRoomTab(data.Room);
+			currentRoom = data.Room;
+			activateTab(roomTabId(data.Room));
+			setContext(data.Room);
+		},
+		left: function (data) {
+			appendLine("msg system", "Left " + data.Room + ".", "status");
+			// Typed `left` is declared in the protocol but the server
+			// does not emit it yet; the "You left ..." path in the
+			// message handler covers today's /disconnect.
+			handleRoomLeft(data.Room);
+		},
 		focus: function (data) {
 			if (data.Enabled === "true") { input.focus(); }
 		},
 		userjoin: function (data) {
-			appendLine("msg system", data.User + " connected.");
+			appendLine("msg system", data.User + " connected.", "status");
 		},
 		userleave: function (data) {
-			appendLine("msg system", data.User + " disconnected.");
+			appendLine("msg system", data.User + " disconnected.", "status");
 		},
 		resume: function (data) {
 			resumePending = false;
 			setToken(data.Token);
-			setStatus(data.Name);
+			setIdentity(data.Name);
 		},
 	};
 
@@ -263,8 +466,8 @@
 			wasOpen = true;
 			everConnected = true; // never-connected latch clears for good
 			firstFailShown = false;
-			setStatus(""); // clear any leftover retry status
-			appendLine("msg system", "Connected.");
+			setConnStatus(""); // clear any leftover retry status
+			appendLine("msg system", "Connected.", "status");
 			input.focus();
 			logWsEvent("open");
 			watchdogArm();
@@ -283,7 +486,7 @@
 			try {
 				obj = JSON.parse(event.data);
 			} catch (e) {
-				appendLine("msg raw", String(event.data));
+				appendLine("msg raw", String(event.data), "status");
 				return;
 			}
 			if (obj && obj.Type && handlers[obj.Type]) {
@@ -299,15 +502,15 @@
 				// One chat line per outage episode: this close ended an
 				// established connection. Failed dials and later retries
 				// stay out of the chat log — status-only below.
-				appendLine("msg system", "Connection lost. Retrying...");
+				appendLine("msg system", "Connection lost. Retrying...", "status");
 			} else if (!everConnected && !firstFailShown) {
 				// Never-connected tab: one distinct notice on the first
 				// failure, then silence in chat for further attempts.
-				appendLine("msg system", "Cannot reach server. Retrying...");
+				appendLine("msg system", "Cannot reach server. Retrying...", "status");
 				firstFailShown = true;
 			}
 			attempt++;
-			setStatus("Reconnecting... attempt " + attempt);
+			setConnStatus("Reconnecting... attempt " + attempt);
 			wasOpen = false;
 			setTimeout(connect, retryMs);
 			retryMs = Math.min(retryMs * 2, retryCapMs);
@@ -329,5 +532,43 @@
 		input.focus();
 	});
 
+	// ===== Tab activation (ARIA tabs pattern, §7) =====
+	// Click or Arrow/Home/End keys activate while focus is in the
+	// tablist; Alt+1..9 is a GLOBAL quick-switch (works from the
+	// composer). Roving tabindex: active tab 0, others -1
+	// (completeness audit is item 57 — no known gaps created here).
+	tabbar.addEventListener("click", function (ev) {
+		var btn = ev.target.closest ? ev.target.closest("[data-tab-id]") : null;
+		if (!btn) { return; }
+		activateTab(btn.getAttribute("data-tab-id"));
+	});
+	tabbar.addEventListener("keydown", function (ev) {
+		var idx = tabOrder.indexOf(activeTabId);
+		var next = null;
+		if (ev.key === "ArrowRight") { next = (idx + 1) % tabOrder.length; }
+		else if (ev.key === "ArrowLeft") { next = (idx - 1 + tabOrder.length) % tabOrder.length; }
+		else if (ev.key === "Home") { next = 0; }
+		else if (ev.key === "End") { next = tabOrder.length - 1; }
+		if (next !== null && tabs[tabOrder[next]]) {
+			activateTab(tabOrder[next]);
+			tabs[tabOrder[next]].btn.focus();
+			ev.preventDefault();
+		}
+	});
+	document.addEventListener("keydown", function (ev) {
+		if (ev.altKey && !ev.ctrlKey && !ev.metaKey &&
+				ev.key >= "1" && ev.key <= "9") {
+			var n = parseInt(ev.key, 10) - 1;
+			if (n < tabOrder.length) {
+				activateTab(tabOrder[n]);
+				tabs[tabOrder[n]].btn.focus();
+				ev.preventDefault();
+			}
+		}
+	});
+
+	bootstrapStatusTab();
+	activateTab("status");
+	setContext("Lobby");
 	connect();
 })();

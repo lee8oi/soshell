@@ -13,12 +13,13 @@
 	<link rel="stylesheet" type="text/css" href="/public/styles.css">
 </head>
 <body>
-	<!-- §6 app shell: flex column, 100dvh; header/nav/main/footer.
-	     Item 50: structure + visual chips only — no tab logic yet
-	     (item 51), no secure cue (item 52), no theme control (Q5
-	     auto-only). scripts.js bind points kept: #status-box (still
-	     receives setStatus text — chip-styled here, rewired in 51),
-	     #msg-list, #input-box, #msg-txt. -->
+	<!-- §6 app shell + §7 tabs (item 51): Status tab pinned first,
+	     not closeable; room tabs created on `joined` / removed on
+	     `left` by scripts.js (multi-tab-ready registry — at most one
+	     room tab live under today's one-room-per-session protocol).
+	     Chips: #status-box = CONNECTION state only (retry notices);
+	     #identity-chip = display name (guest/account), hidden when
+	     empty. Both fed by scripts.js. No theme control (Q5). -->
 	<div id="app">
 		<header id="topbar">
 			<span class="brand">soshell</span>
@@ -26,10 +27,15 @@
 			<span id="status-box" class="chip chip-status"></span>
 			<span id="identity-chip" class="chip chip-identity" hidden></span>
 		</header>
-		<nav id="tabbar" role="tablist" aria-label="Tabs"></nav>
+		<nav id="tabbar" role="tablist" aria-label="Tabs">
+			<button type="button" class="tab" role="tab" id="tab-status"
+				aria-selected="true" aria-controls="panel-status"
+				tabindex="0" data-tab-id="status">Status</button>
+		</nav>
 		<main id="stage">
-			<section class="tab-panel" role="tabpanel" aria-label="Session">
-				<div id="msg-list" aria-live="polite"></div>
+			<section class="tab-panel" id="panel-status" role="tabpanel"
+				aria-labelledby="tab-status" tabindex="0">
+				<div class="msg-log" data-log="status" aria-live="polite"></div>
 			</section>
 		</main>
 		<footer id="composer">

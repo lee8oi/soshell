@@ -157,21 +157,59 @@ html {
 	display: none; /* .chip's display must not defeat [hidden] */
 }
 #status-box {
-	/* scripts.js setStatus target — chip presentation only; state
-	   colors and per-concern rewiring arrive in item 51. */
+	/* CONNECTION-state chip only (item 51 split): retry notices from
+	   the reconnect machine; identity lives in #identity-chip. */
 	font-family: var(--font-mono);
 }
 #tabbar {
 	flex: none;
 	display: flex;
-	align-items: center;
+	align-items: flex-end;
 	gap: var(--space-1);
 	min-height: 28px;
-	padding: var(--space-1) var(--space-2);
+	padding: var(--space-1) var(--space-2) 0;
 	background: var(--bg-1);
 	border-bottom: 1px solid var(--border);
 	font-family: var(--font-sans);
 	font-size: var(--fs-meta);
+	overflow-x: auto; /* §7: tab bar scrolls, never squeeze-wraps */
+}
+.tab {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-1);
+	padding: var(--space-1) var(--space-3);
+	background: var(--bg-2);
+	color: var(--fg-2);
+	border: 1px solid var(--border);
+	border-bottom: none;
+	border-radius: var(--radius-control) var(--radius-control) 0 0;
+	font-family: var(--font-sans);
+	font-size: var(--fs-meta);
+	line-height: var(--lh-chrome);
+	cursor: pointer;
+	white-space: nowrap;
+}
+.tab[aria-selected="true"] {
+	background: var(--bg-3);
+	color: var(--fg-1);
+}
+.tab[hidden] {
+	display: none;
+}
+.badge {
+	display: inline-block;
+	min-width: 16px;
+	padding: 0 var(--space-1);
+	border-radius: var(--radius-pill);
+	background: var(--info);
+	color: var(--bg-0);
+	font-size: 11px;
+	line-height: 16px;
+	text-align: center;
+}
+.badge[hidden] {
+	display: none;
 }
 #stage {
 	flex: 1;
@@ -186,7 +224,10 @@ html {
 	display: flex;
 	flex-direction: column;
 }
-#msg-list {
+.tab-panel[hidden] {
+	display: none; /* inactive panels keep DOM + scroll position */
+}
+.msg-log {
 	flex: 1;
 	min-height: 0;
 	overflow-y: auto;
