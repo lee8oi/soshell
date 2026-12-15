@@ -293,7 +293,10 @@ html {
 }
 #composer {
 	flex: none;
-	padding: var(--space-2) var(--space-3);
+	/* §9/F11 (item 53): bottom padding absorbs the home-indicator
+	   safe area when viewport-fit=cover is active (0px elsewhere). */
+	padding: var(--space-2) var(--space-3)
+		calc(var(--space-2) + env(safe-area-inset-bottom, 0px));
 	background: var(--bg-2);
 	border-top: 1px solid var(--border);
 	font-family: var(--font-sans);

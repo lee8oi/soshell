@@ -7,7 +7,10 @@
 -->
 <head>
 	<meta charset="UTF-8" />
-	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<!-- §9 layers 1 (item 53): viewport-fit=cover enables safe-area
+	     insets; interactive-widget=resizes-content keeps the composer
+	     glued to the visible bottom on Chrome 108+ (F9). -->
+	<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 	<meta name="color-scheme" content="light dark">
 	<title>soshell</title>
 	<link rel="stylesheet" type="text/css" href="/public/styles.css">

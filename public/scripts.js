@@ -43,6 +43,35 @@
 		themeMedia.addListener(applyTheme); // legacy Safari
 	}
 
+	// §9 layer 3 (item 53): visualViewport shim — iOS Safari ignores
+	// interactive-widget, so while the OS keyboard shrinks the visual
+	// viewport we clamp #app to it (height + translateY for pan),
+	// keeping the composer above the keyboard. Only the layout
+	// container is constrained: message-log scroll positions are
+	// never touched (item 55's pin/unpin stays authoritative).
+	// Degrades gracefully when visualViewport is absent.
+	(function () {
+		if (!window.visualViewport) { return; }
+		var app = document.getElementById("app");
+		if (!app) { return; }
+		function clampToVisualViewport() {
+			var vv = window.visualViewport;
+			// Keyboard-closed: clear inline overrides so the CSS
+			// 100dvh foundation (§9 layer 2) drives sizing again.
+			if (vv.height >= window.innerHeight - 1) {
+				app.style.height = "";
+				app.style.transform = "";
+				return;
+			}
+			app.style.height = vv.height + "px";
+			app.style.transform = vv.offsetTop > 0 ?
+				"translateY(" + vv.offsetTop + "px)" : "";
+		}
+		window.visualViewport.addEventListener("resize", clampToVisualViewport);
+		window.visualViewport.addEventListener("scroll", clampToVisualViewport);
+		clampToVisualViewport();
+	})();
+
 	// Resume token: issued by the server ("resume" message), kept in
 	// sessionStorage so it survives F5 but not tab close (per-tab =
 	// independent sessions in multi-tab).
