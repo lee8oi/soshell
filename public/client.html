@@ -39,6 +39,10 @@
 			</section>
 		</main>
 		<footer id="composer">
+			<!-- §8 secure cue (item 52): shown while a Kind:secure
+			     prompt is pending — lock glyph + label, warn-colored;
+			     driven by scripts.js setInputMask. -->
+			<div id="secure-cue" class="secure-cue" hidden>&#128274; enter password</div>
 			<form id="input-box" autocomplete="off">
 				<input id="msg-txt" type="text" autofocus />
 				<input type="submit" id="sendBtn" value="send" />

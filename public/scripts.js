@@ -21,6 +21,7 @@
 	var input = document.getElementById("msg-txt");
 	var form = document.getElementById("input-box");
 	var wasPassword = false;
+	var secureCue = document.getElementById("secure-cue"); // §8 cue (item 52)
 	var tabbar = document.getElementById("tabbar");
 	var stage = document.getElementById("stage");
 	var contextTitle = document.getElementById("context-title");
@@ -260,10 +261,15 @@
 	}
 
 	// Input masking for password prompts: the server announces
-	// prompt.Kind=secure; restore after the next send.
+	// prompt.Kind=secure; restore after the next send. Item 52 adds
+	// the visible §8 cue (lock label + warn composer border) on the
+	// same state transition — mask and cue always move together.
 	function setInputMask(secure) {
 		input.type = secure ? "password" : "text";
 		wasPassword = secure;
+		if (secureCue) { secureCue.hidden = !secure; }
+		var composer = document.getElementById("composer");
+		if (composer) { composer.classList.toggle("secure", secure); }
 	}
 
 	var handlers = {
