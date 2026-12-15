@@ -143,6 +143,13 @@ func TestAccountResumeRequiresLoginFirst(t *testing.T) {
 	if out := c2.expect(core.MsgJoined); out.Data["Room"] != "general" {
 		t.Fatalf("resumed room = %v", out.Data)
 	}
+	// Barrier (item 47): a /version round-trip drains server-side
+	// work (token-retirement persist included) before t.TempDir
+	// cleanup — no sleeps, the info reply is the drain signal.
+	c2.send("/version")
+	if out := c2.expect(core.MsgInfo); out.Data["Version"] == "" {
+		t.Fatal("version barrier: no info reply after resume")
+	}
 }
 
 // TestLogoutKillsResume: after /logout, the stored token is dead and a
@@ -171,6 +178,13 @@ func TestLogoutKillsResume(t *testing.T) {
 	c2.sendResume(guestTok)
 	if out := c2.expect(core.MsgJoined); out.Data["Room"] != "general" {
 		t.Fatalf("guest resume broken: %v", out.Data)
+	}
+	// Barrier (item 47): /version round-trip drains server-side work
+	// before t.TempDir cleanup — no sleeps, the info reply is the
+	// drain signal.
+	c2.send("/version")
+	if out := c2.expect(core.MsgInfo); out.Data["Version"] == "" {
+		t.Fatal("version barrier: no info reply after resume")
 	}
 }
 

@@ -261,21 +261,34 @@ func (s *Session) resumeTokenOf() string {
 	return s.resumeToken
 }
 
-// issueResumeToken mints a token for the session's current identity and
-// room, binds it, and sends the outbound resume frame. Best-effort: on
-// persistence failure the session simply continues without a token.
-func (s *Session) issueResumeToken(reg *TokenRegistry) {
+// mintResumeToken mints a replacement token for the session's current
+// identity and room and binds it, returning the reissue frame WITHOUT
+// enqueueing it. Callers that must complete token retirement before
+// any client-visible frame goes out (item 47: handleResume) enqueue
+// the frame themselves once retirement finishes. Best-effort: on
+// persistence failure the session continues without a new token and
+// nil is returned (a live token beats a dead one).
+func (s *Session) mintResumeToken(reg *TokenRegistry) *Outbound {
 	if reg == nil {
-		return
+		return nil
 	}
 	tok, err := reg.Mint(s.Name(), s.User().Authenticated(), s.Room())
 	if err != nil {
 		log.Printf("core: mint resume token: %v", err)
-		return
+		return nil
 	}
 	s.setResumeToken(tok)
-	s.sendEnqueue(Outbound{Type: MsgResume, Data: map[string]string{
-		"Token": tok, "Name": s.Name()}})
+	return &Outbound{Type: MsgResume, Data: map[string]string{
+		"Token": tok, "Name": s.Name()}}
+}
+
+// issueResumeToken mints a token for the session's current identity and
+// room, binds it, and sends the outbound resume frame. Best-effort: on
+// persistence failure the session simply continues without a token.
+func (s *Session) issueResumeToken(reg *TokenRegistry) {
+	if f := s.mintResumeToken(reg); f != nil {
+		s.sendEnqueue(*f)
+	}
 }
 
 // Server owns the shared infrastructure and exposes the HTTP
@@ -566,6 +579,13 @@ func (srv *Server) keepalive(sess *Session, conn *ws.Conn, stop <-chan struct{})
 // the presented token stays bound and nothing is deleted
 // (issueResumeToken's best-effort semantics: a live token beats a
 // dead one).
+//
+// ORDERING (item 47): token retirement (mint + Delete + persist)
+// completes BEFORE any client-visible frame (login/status/message/
+// joined/reissue) is enqueued. The wire order of those frames is
+// unchanged; only the server-side timing moves, closing the brief
+// dual-live-token window (item 30) and keeping test t.TempDir
+// cleanup from racing persistLocked's CreateTemp.
 func (srv *Server) handleResume(sess *Session, token string) {
 	reg := srv.Store.Tokens
 	if token == "" || reg == nil {
@@ -591,24 +611,41 @@ func (srv *Server) handleResume(sess *Session, token string) {
 	}
 	sess.setUser(u)
 	sess.setResumeToken(token)
-	sess.sendEnqueue(Outbound{Type: MsgLogin, Data: map[string]string{"Name": u.Name}})
-	sess.SendStatus(u.Name)
-	sess.SendMessage("system", "Session resumed. Welcome back, "+u.Name)
+	// Rejoin server-side state BEFORE minting the replacement so its
+	// LastRoom reflects the restored room (no frames yet).
+	rejoined := false
 	if room := e.LastRoom; room != "" && ValidRoom(room) && sess.Room() == "" {
 		srv.Hub.Join(room, sess)
-		sess.sendEnqueue(Outbound{Type: MsgJoined, Data: map[string]string{"Room": room}})
-		srv.Hub.BroadcastTyped(room, Outbound{Type: MsgUserJoin, Data: map[string]string{
-			"Room": room, "User": u.Name}}, nil)
+		rejoined = true
 	}
-	// Reissue AFTER the rejoin so the replacement's LastRoom reflects
-	// it. Detect mint success via the bound token changing; only then
-	// retire the presented token and the connect-mint.
-	sess.issueResumeToken(reg)
+	// Retire tokens FIRST (item 47): mint the replacement, retire the
+	// presented token and the connect-mint, persist — all complete
+	// before any client-visible frame is enqueued. Mint-failure path
+	// unchanged: on failure the presented token stays bound and
+	// nothing is deleted (after == token skips the Deletes).
+	var reissue *Outbound
+	if f := sess.mintResumeToken(reg); f != nil {
+		reissue = f
+	}
 	if after := sess.resumeTokenOf(); after != "" && after != token {
 		reg.Delete(token)
 		if old != "" && old != token && old != after {
 			reg.Delete(old)
 		}
+	}
+	// Client-visible frames AFTER retirement. Wire order matches the
+	// pre-item-47 sequence (login/status/message/joined, reissue last)
+	// so clients and tests see no protocol change.
+	sess.sendEnqueue(Outbound{Type: MsgLogin, Data: map[string]string{"Name": u.Name}})
+	sess.SendStatus(u.Name)
+	sess.SendMessage("system", "Session resumed. Welcome back, "+u.Name)
+	if rejoined {
+		sess.sendEnqueue(Outbound{Type: MsgJoined, Data: map[string]string{"Room": e.LastRoom}})
+		srv.Hub.BroadcastTyped(e.LastRoom, Outbound{Type: MsgUserJoin, Data: map[string]string{
+			"Room": e.LastRoom, "User": u.Name}}, nil)
+	}
+	if reissue != nil {
+		sess.sendEnqueue(*reissue)
 	}
 }
 

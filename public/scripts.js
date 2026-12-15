@@ -99,10 +99,12 @@
 		},
 		error: function (data) {
 			appendLine("msg error", data.Text);
-			// Resume-rejection notice: any name/status/token from the
-			// previous session is phantom — we are a fresh guest now.
-			// Reset to fresh-guest state so no stale identity renders.
-			if (resumePending) {
+			// Resume-rejection notice: only the EXACT server rejection
+			// clears stored identity/token (auditor LOW, 15 Dec —
+			// narrowed from "any error while resumePending", which
+			// could drop a still-valid token on an unrelated error).
+			if (resumePending && data.Text &&
+					data.Text.indexOf("could not be restored") !== -1) {
 				resumePending = false;
 				setStatus("");
 				setToken(""); // drop the rejected token; stop re-presenting it
@@ -135,10 +137,11 @@
 	};
 
 	// Non-empty while a resume token was presented this connect and
-	// the verdict (restored / rejected) is not yet known. Lets the
-	// error handler recognize the server's resume-rejection notice
-	// without sniffing message text (the server sends exactly one
-	// MsgError for it, before any user interaction can produce one).
+	// the verdict (restored / rejected) is not yet known. The error
+	// handler clears state ONLY on the exact rejection notice (the
+	// server's "could not be restored" error — auditor LOW, 15 Dec:
+	// a blanket clear on any error while pending could drop a
+	// still-valid token).
 	var resumePending = false;
 
 	// Reconnect policy: exponential backoff with spam suppression.
