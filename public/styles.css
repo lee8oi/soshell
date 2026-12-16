@@ -163,11 +163,7 @@ html {
 	font-weight: 600;
 	color: var(--fg-1);
 	margin: 0; /* h1 UA defaults must not inflate the header (item 57) */
-}
-#context-title {
-	font-size: var(--fs-meta);
-	color: var(--fg-2);
-	margin-right: auto; /* push chips to the trailing edge */
+	margin-right: auto; /* review-2 §1: pushes chips to the trailing edge */
 }
 .chip {
 	display: inline-block;
@@ -374,19 +370,12 @@ html {
 /* <480 mobile: header condensation + control tightening.
    Connection chip collapses to a warn DOT (CSS-only: font-size 0
    hides the retry text, the chip box itself becomes the dot).
-   Identity chip keeps ellipsis truncation — true avatar-initials
-   need the name parsed in scripts.js (out of item-56 scope;
-   flagged in close-out). */
+   Identity chip keeps ellipsis truncation — the initials roundel
+   (review-2 §4, item 59) participates in the 26vw budget. */
 @media (max-width: 479px) {
 	#topbar {
 		gap: var(--space-1);
 		padding: var(--space-1) var(--space-2) 0;
-	}
-	#topbar .brand {
-		margin-right: auto; /* context title hides below — chips right */
-	}
-	#context-title {
-		display: none;
 	}
 	#identity-chip {
 		max-width: 26vw;
@@ -438,4 +427,21 @@ html {
 		transition: none !important;
 		animation: none !important;
 	}
+}
+
+/* Review-2 §4 avatar-initials roundel (item 59): SPECCED COLORS —
+   fill --bg-3, letter --fg-1 (12.44:1 light / 9.57:1 dark; the
+   accent-fill variant was REJECTED at 4.26). */
+.avatar {
+	width: 22px;
+	height: 22px;
+	line-height: 22px;
+	border-radius: var(--radius-pill);
+	background: var(--bg-3);
+	color: var(--fg-1);
+	font-size: 11px;
+	font-weight: 600;
+	text-align: center;
+	margin-right: 6px;
+	flex-shrink: 0;
 }

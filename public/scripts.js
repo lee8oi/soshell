@@ -24,7 +24,6 @@
 	var secureCue = document.getElementById("secure-cue"); // §8 cue (item 52)
 	var tabbar = document.getElementById("tabbar");
 	var stage = document.getElementById("stage");
-	var contextTitle = document.getElementById("context-title");
 	var identityChip = document.getElementById("identity-chip");
 	var connChip = document.getElementById("status-box"); // CONNECTION state only
 
@@ -190,7 +189,6 @@
 	function handleRoomLeft(room) {
 		if (currentRoom === room) { currentRoom = ""; }
 		removeRoomTab(room);
-		setContext("Lobby");
 	}
 
 	function clearBadge(id) {
@@ -243,17 +241,22 @@
 		return tabs.status;
 	}
 
-	function setContext(title) {
-		contextTitle.textContent = title;
-	}
-
 	// Identity chip (split from the old combined status-box, item 51):
 	// display name from login/resume/logout — NOT connection state.
+	// Review-2 §4: 22px initials roundel before the name (first code
+	// point of trim()'d name, uppercased; guests included). Empty
+	// name falls through to the existing whole-chip hide.
 	function setIdentity(name) {
 		while (identityChip.firstChild) {
 			identityChip.removeChild(identityChip.firstChild);
 		}
 		if (name) {
+			var parts = Array.from(String(name).trim());
+			var initial = parts.length ? parts[0].toUpperCase() : "?";
+			var av = document.createElement("span");
+			av.className = "avatar";
+			av.textContent = initial;
+			identityChip.appendChild(av);
 			var b = document.createElement("b");
 			b.textContent = name;
 			identityChip.appendChild(b);
@@ -358,8 +361,20 @@
 		div.appendChild(body);
 		var ts = document.createElement("span");
 		ts.className = "ts";
-		ts.textContent = formatStamp(new Date());
+		var stamp = formatStamp(new Date());
+		ts.textContent = stamp;
 		div.appendChild(ts);
+		// Review-2 §2 ts-dedup: blank the stamp when it equals the
+		// previous CONTIGUOUS line's stamp in this panel (span kept —
+		// no layout shift; SR skips empty text). Compare at append
+		// time against the panel's last child; state rides the line
+		// div via data-stamp (append-only log — never re-rendered).
+		var prev = tab.log.lastChild;
+		div.setAttribute("data-stamp", stamp);
+		if (prev && prev.nodeType === 1 &&
+				prev.getAttribute("data-stamp") === stamp) {
+			ts.textContent = "";
+		}
 		// §10: pin check BEFORE the append (new line grows the gap).
 		var pinnedBefore = tab.id === activeTabId && isPinned(tab.log);
 		tab.log.appendChild(div);
@@ -445,7 +460,6 @@
 			ensureRoomTab(data.Room);
 			currentRoom = data.Room;
 			activateTab(roomTabId(data.Room));
-			setContext(data.Room);
 		},
 		left: function (data) {
 			appendLine("msg system", "Left " + data.Room + ".", "status");
@@ -685,6 +699,5 @@
 
 	bootstrapStatusTab();
 	activateTab("status");
-	setContext("Lobby");
 	connect();
 })();
