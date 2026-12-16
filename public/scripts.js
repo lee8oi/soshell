@@ -184,8 +184,7 @@
 	}
 
 	// handleRoomLeft: leave-side cleanup (§7 — live tabs removed on
-	// left, no history). Shared by the typed `left` handler and the
-	// "You left ..." system-line recognition.
+	// left, no history). Driven solely by the typed `left` frame.
 	function handleRoomLeft(room) {
 		if (currentRoom === room) { currentRoom = ""; }
 		removeRoomTab(room);
@@ -408,12 +407,7 @@
 			}
 			// System lines -> Status (Q1: system traffic own tab).
 			var text = data.Text || "";
-			// /disconnect emits NO typed `left` frame (commands.go
-			// sends only this system line) — recognize it so the live
-			// room tab is removed per §7. Wording is fixed server-side.
-			var m = data.Kind === "system" ? /^You left (.+)\.$/.exec(text) : null;
 			appendLine("msg" + (data.Kind === "system" ? " system" : ""), text, "status");
-			if (m) { handleRoomLeft(m[1]); }
 		},
 		status: function (data) { setIdentity(data.Text); },
 		pong: function () {
@@ -463,9 +457,6 @@
 		},
 		left: function (data) {
 			appendLine("msg system", "Left " + data.Room + ".", "status");
-			// Typed `left` is declared in the protocol but the server
-			// does not emit it yet; the "You left ..." path in the
-			// message handler covers today's /disconnect.
 			handleRoomLeft(data.Room);
 		},
 		focus: function (data) {

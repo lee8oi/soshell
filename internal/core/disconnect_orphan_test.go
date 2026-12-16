@@ -105,7 +105,7 @@ func TestOrphanDisconnectClearsLastRoom(t *testing.T) {
 }
 
 // TestDoubleDisconnectClearsReseededLastRoom: first /disconnect takes
-// the member path (broadcasts, "You left", clears LastRoom); a re-seed
+// the member path (broadcasts typed `left`, clears LastRoom); a re-seed
 // of LastRoom (any interim write) must NOT survive a second
 // /disconnect — the non-member path clears too.
 func TestDoubleDisconnectClearsReseededLastRoom(t *testing.T) {
@@ -142,13 +142,12 @@ func TestDoubleDisconnectClearsReseededLastRoom(t *testing.T) {
 		}
 		var out Outbound
 		if json.Unmarshal(data, &out) == nil &&
-			out.Type == MsgMessage && out.Data["Kind"] == "system" &&
-			strings.Contains(out.Data["Text"], "You left") {
+			out.Type == MsgLeft && out.Data["Room"] == "general" {
 			sawLeft = true
 		}
 	}
 	if !sawLeft {
-		t.Fatal("missing \"You left\" confirmation on member path")
+		t.Fatal("missing typed left frame on member path")
 	}
 	if e, ok := srv.Store.Tokens.Verify(tok); !ok || e.LastRoom != "" {
 		t.Fatalf("member /disconnect did not clear LastRoom: %+v ok=%v", e, ok)

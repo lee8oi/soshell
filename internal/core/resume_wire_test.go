@@ -201,11 +201,11 @@ func TestDisconnectClearsLastRoom(t *testing.T) {
 	}
 	c.send("/disconnect")
 	// The join announce (broadcast, includes sender) arrives first;
-	// scan for the "You left" system line.
+	// scan for the typed `left` frame (F1).
 	left := false
 	for i := 0; i < 8; i++ {
 		out := c.recv()
-		if out.Type == core.MsgMessage && out.Data["Kind"] == "system" && strings.Contains(out.Data["Text"], "left") {
+		if out.Type == core.MsgLeft && out.Data["Room"] == "general" {
 			left = true
 			break
 		}

@@ -190,6 +190,16 @@ func init() {
 				// reaping or a double-/disconnect; resume must land in
 				// the lobby regardless — auditor finding F4).
 				c.Store.Tokens.TouchRoom(c.Session.resumeTokenOf(), "")
+				room := c.Session.Room()
+				// Typed `left` (F1): emitted while the leaver is still
+				// a member, so nil skip (userjoin convention) delivers
+				// it to them — the leaver's own leave signal. The
+				// userleave below stays after Leave, so no own-leave
+				// userleave reaches the leaver (leaves exclude sender).
+				if room != "" {
+					c.Hub.BroadcastTyped(room, Outbound{Type: MsgLeft, Data: map[string]string{
+						"Room": room}}, nil)
+				}
 				room, wasMember := c.Hub.Leave(c.Session)
 				if !wasMember {
 					c.Session.SendError("Not connected to a room.")
@@ -197,7 +207,6 @@ func init() {
 				}
 				c.Hub.BroadcastTyped(room, Outbound{Type: MsgUserLeave, Data: map[string]string{
 					"Room": room, "User": c.Session.Name()}}, nil)
-				c.Session.SendMessage("system", "You left "+room+".")
 			},
 		},
 		"who": {
