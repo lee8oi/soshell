@@ -433,6 +433,7 @@ html {
    fill --bg-3, letter --fg-1 (12.44:1 light / 9.57:1 dark; the
    accent-fill variant was REJECTED at 4.26). */
 .avatar {
+	display: inline-block; /* width/height need a block-ish box (spec) */
 	width: 22px;
 	height: 22px;
 	line-height: 22px;
