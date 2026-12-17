@@ -141,6 +141,62 @@ func TestRegistrySurvivesRestart(t *testing.T) {
 	}
 }
 
+// TestMembershipMutationsSurviveRestart (task 075, fresh-eyes F1):
+// AddRoom and RemoveRoom persist per-mutation — a join-after-mint and
+// a leave-after-mint each round-trip through a store reopen as the
+// MUTATED set, not the last-Mint set. Without per-mutation persist
+// the first reopen below would show the Mint-only set [alpha].
+func TestMembershipMutationsSurviveRestart(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "users.json")
+	st, err := OpenUserStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Join-after-mint: mint [alpha], join beta, restart -> [alpha beta].
+	tokJoin, err := st.Tokens.Mint("guest-j", false, []string{"alpha"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Tokens.AddRoom(tokJoin, "beta")
+	st2, err := OpenUserStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, ok := st2.Tokens.Verify(tokJoin)
+	if !ok {
+		t.Fatal("join token lost across restart")
+	}
+	if len(e.Rooms) != 2 || e.Rooms[0] != "alpha" || e.Rooms[1] != "beta" {
+		t.Fatalf("join-after-mint rooms = %v, want [alpha beta]", e.Rooms)
+	}
+
+	// Leave-after-mint: mint [alpha beta], leave beta, restart ->
+	// [alpha]. The first token must still carry its own mutated set
+	// (each persist snapshots the whole registry, not one entry).
+	tokLeave, err := st2.Tokens.Mint("guest-l", false, []string{"alpha", "beta"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st2.Tokens.RemoveRoom(tokLeave, "beta")
+	st3, err := OpenUserStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e2, ok := st3.Tokens.Verify(tokLeave)
+	if !ok {
+		t.Fatal("leave token lost across restart")
+	}
+	if len(e2.Rooms) != 1 || e2.Rooms[0] != "alpha" {
+		t.Fatalf("leave-after-mint rooms = %v, want [alpha]", e2.Rooms)
+	}
+	if e3, ok := st3.Tokens.Verify(tokJoin); !ok ||
+		len(e3.Rooms) != 2 || e3.Rooms[0] != "alpha" || e3.Rooms[1] != "beta" {
+		t.Fatalf("join token clobbered by later persist: ok=%v rooms=%v, want [alpha beta]", ok, e3.Rooms)
+	}
+}
+
 func bytesIndex(haystack []byte, needle string) int {
 	n := []byte(needle)
 	for i := 0; i+len(n) <= len(haystack); i++ {

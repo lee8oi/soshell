@@ -140,6 +140,16 @@ func (r *TokenRegistry) AddRoom(token, room string) {
 	e.Rooms = append(e.Rooms, room)
 	r.entries[key] = e
 	r.mu.Unlock()
+	// Task 075 (fresh-eyes F1): membership mutations are durable.
+	// Persist AFTER releasing r.mu — the canonical lock order is
+	// store.mu -> registry.mu (persistLocked snapshots under
+	// store.mu), so holding r.mu here would deadlock. Best-effort
+	// like Delete: the in-memory set stays correct if the write
+	// fails; only restart durability is lost. Concurrent join/leave
+	// converges because Persist holds store.mu across snapshot+rename
+	// — the last persist in that order snapshots every mutation that
+	// preceded its acquisition.
+	_ = r.persist()
 }
 
 // RemoveRoom drops room from the token's stored room set. Called by
@@ -157,14 +167,21 @@ func (r *TokenRegistry) RemoveRoom(token, room string) {
 		r.mu.Unlock()
 		return
 	}
+	removed := false
 	for i, rm := range e.Rooms {
 		if rm == room {
 			e.Rooms = append(e.Rooms[:i], e.Rooms[i+1:]...)
 			r.entries[key] = e
+			removed = true
 			break
 		}
 	}
 	r.mu.Unlock()
+	// Task 075 (fresh-eyes F1): persist only an actual mutation —
+	// a miss must not rewrite the store. Lock order note: AddRoom.
+	if removed {
+		_ = r.persist()
+	}
 }
 
 // Delete removes the token if present and persists.
