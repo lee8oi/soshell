@@ -142,10 +142,30 @@
 		btn.id = "tab-" + id;
 		btn.setAttribute("aria-controls", "panel-" + id);
 		btn.setAttribute("data-tab-id", id);
+		// Close-as-leave keyboard path (task 070): Delete/Backspace
+		// on the focused tab leaves the room — a focusable × inside
+		// the tab trips axe nested-interactive and a sibling × trips
+		// aria-required-children (both floors, verified live), so
+		// the × itself is decorative and the ACTION is the shortcut.
+		btn.setAttribute("aria-keyshortcuts", "Delete");
 		btn.tabIndex = -1;
 		btn.appendChild(document.createTextNode(room));
 		var badge = makeBadge();
 		btn.appendChild(badge);
+		// Decorative × (mouse affordance; presentational per the
+		// brief — aria-hidden, not focusable, no name of its own).
+		var closeGlyph = document.createElement("span");
+		closeGlyph.className = "tab-close";
+		closeGlyph.setAttribute("aria-hidden", "true");
+		closeGlyph.textContent = "×";
+		closeGlyph.addEventListener("click", function (ev) {
+			ev.stopPropagation(); // the tab's own click must not fire
+			// Deliberate client-authored command: the server
+			// validates membership exactly as a typed /disconnect
+			// (064); the leaver-only left frame removes this tab.
+			sendLine("/disconnect " + room);
+		});
+		btn.appendChild(closeGlyph);
 
 		var panel = document.createElement("section");
 		panel.className = "tab-panel";
@@ -178,12 +198,23 @@
 		var id = roomTabId(room);
 		var t = tabs[id];
 		if (!t) { return; }
+		// ARIA tabs deletion (task 070): if focus sits inside the
+		// dying tab (its × just fired or Delete was pressed there),
+		// hand it to the tab that becomes/stays active — Status
+		// after an active-tab close, the untouched active tab
+		// after a background close.
+		var hadFocus = !!(document.activeElement &&
+			t.btn.contains(document.activeElement));
 		if (t.btn.parentNode) { t.btn.parentNode.removeChild(t.btn); }
 		if (t.panel.parentNode) { t.panel.parentNode.removeChild(t.panel); }
 		delete tabs[id];
 		var idx = tabOrder.indexOf(id);
 		if (idx >= 0) { tabOrder.splice(idx, 1); }
 		if (activeTabId === id) { activateTab("status"); }
+		if (hadFocus) {
+			var landing = tabs[activeTabId];
+			if (landing) { landing.btn.focus(); }
+		}
 	}
 
 	// handleRoomLeft: leave-side cleanup (§7 — live tabs removed on
@@ -724,19 +755,22 @@
 		};
 	}
 
+	// sendLine: the single inbound envelope for composer input and
+	// the tab-close command (task 070) — same wire path, the server
+	// treats both identically (064). Tags the active tab's room;
+	// commands ignore the tag. Returns true when a frame went out.
+	function sendLine(text) {
+		if (!ws || ws.readyState !== WebSocket.OPEN) { return false; }
+		var rec = tabs[activeTabId];
+		var data = { Text: text };
+		if (rec && rec.room) { data.Room = rec.room; }
+		ws.send(JSON.stringify({ Type: "message", Data: data }));
+		return true;
+	}
+
 	form.addEventListener("submit", function (ev) {
 		ev.preventDefault();
-		if (ws && ws.readyState === WebSocket.OPEN) {
-			// Envelope every line; tag it with the active tab's room
-			// (task 64) — commands ignore the tag, bare chat targets
-			// it server-side. Status has no room and stays untagged
-			// (sole-room fallback server-side).
-			var rec = tabs[activeTabId];
-			var data = { Text: input.value };
-			if (rec && rec.room) { data.Room = rec.room; }
-			ws.send(JSON.stringify({ Type: "message", Data: data }));
-			if (wasPassword) { setInputMask(false); }
-		}
+		if (sendLine(input.value) && wasPassword) { setInputMask(false); }
 		input.value = "";
 		input.focus();
 	});
@@ -752,6 +786,21 @@
 		activateTab(btn.getAttribute("data-tab-id"));
 	});
 	tabbar.addEventListener("keydown", function (ev) {
+		// Close-as-leave keyboard path (task 070): Delete (or
+		// Backspace — the key labeled Delete on macOS) on a focused
+		// room tab issues /disconnect for that tab's room. Scoped to
+		// the tab element itself so Delete on a panel never fires.
+		if (ev.key === "Delete" || ev.key === "Backspace") {
+			if (!ev.altKey && !ev.ctrlKey && !ev.metaKey) {
+				var tabEl = ev.target.closest ? ev.target.closest("[role=\"tab\"]") : null;
+				var closeRec = tabEl ? tabs[tabEl.getAttribute("data-tab-id")] : null;
+				if (closeRec && closeRec.kind === "room") {
+					ev.preventDefault();
+					sendLine("/disconnect " + closeRec.room);
+					return;
+				}
+			}
+		}
 		var idx = tabOrder.indexOf(activeTabId);
 		var next = null;
 		if (ev.key === "ArrowRight") { next = (idx + 1) % tabOrder.length; }

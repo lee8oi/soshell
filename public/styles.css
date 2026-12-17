@@ -251,6 +251,30 @@ html {
 .dot[hidden] {
 	display: none;
 }
+/* Task 070: close-as-leave × — a DECORATIVE span inside the tab
+   (aria-hidden, not focusable). A focusable × inside the tab trips
+   axe nested-interactive; a sibling × trips aria-required-children
+   (both verified live) — so the keyboard path is Delete/Backspace
+   on the focused tab (aria-keyshortcuts) and this glyph is the
+   mouse affordance, revealed on hover OR focus-within. No
+   transition, so reduced-motion needs no guard. Token choice:
+   fg-2 — neutral chrome; danger stays reserved for the Status
+   attention dot (068). */
+.tab-close {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	color: var(--fg-2);
+	font-size: var(--fs-meta);
+	line-height: 1;
+	padding: 0 var(--space-1);
+	cursor: pointer;
+	opacity: 0;
+}
+.tab:hover .tab-close,
+.tab:focus-within .tab-close {
+	opacity: 1;
+}
 /* Task 069: composer room-target label (doc Q4) — mono 12px fg-2.
    [hidden] must win over display (the attribute is the on/off
    switch). max-width + ellipsis is mechanical truncation only:
