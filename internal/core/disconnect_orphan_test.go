@@ -95,7 +95,31 @@ func TestOrphanDisconnectClearsLastRoom(t *testing.T) {
 	ctx := NewCtx(sess, srv.Hub, srv.Store)
 	ctx.Dispatch("/disconnect", "")
 
-	out := expectType(t, c, MsgError)
+	// 072: orphan /disconnect is error-only — scan the whole stream
+	// up to the error; a left frame anywhere is a failure.
+	c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	var out Outbound
+	found := false
+	for i := 0; i < 32 && !found; i++ {
+		_, data, err := c.ReadMessage()
+		if err != nil {
+			t.Fatalf("read orphan stream: %v", err)
+		}
+		var m Outbound
+		if json.Unmarshal(data, &m) != nil {
+			continue
+		}
+		if m.Type == MsgLeft {
+			t.Fatal("orphan /disconnect emitted a left frame")
+		}
+		if m.Type == MsgError {
+			out = m
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("no error frame from orphan /disconnect")
+	}
 	if !strings.Contains(out.Data["Text"], "Not connected") {
 		t.Fatalf("orphan disconnect error = %v", out.Data)
 	}

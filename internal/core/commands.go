@@ -243,17 +243,18 @@ func init() {
 					c.Session.SendError("Usage: /disconnect [<room>] (rooms: " + strings.Join(rooms, ", ") + ")")
 					return
 				}
-				// Typed `left` (F1): emitted while the leaver is still
-				// a member, so nil skip (userjoin convention) delivers
-				// it to them — the leaver's own leave signal. The
-				// userleave below stays after Leave, so no own-leave
-				// userleave reaches the leaver (leaves exclude sender).
-				c.Hub.BroadcastTyped(room, Outbound{Type: MsgLeft, Data: map[string]string{
-					"Room": room}}, nil)
 				if !c.Hub.Leave(room, c.Session) {
 					c.Session.SendError("Not connected to a room.")
 					return
 				}
+				// Typed `left` (F1 → 072 ruling): LEAVER-ONLY via
+				// direct enqueue after the was-member check — every
+				// left the client sees is its own. Co-members learn
+				// of departures via the userleave below only; the
+				// orphan/non-member path above never reaches this
+				// emission (error-only).
+				c.Session.sendEnqueue(Outbound{Type: MsgLeft, Data: map[string]string{
+					"Room": room}})
 				c.Hub.BroadcastTyped(room, Outbound{Type: MsgUserLeave, Data: map[string]string{
 					"Room": room, "User": c.Session.Name()}}, nil)
 			},
