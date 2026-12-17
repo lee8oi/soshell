@@ -228,12 +228,16 @@
 	}
 
 	// resolveTarget maps a routing keyword to a live tab record.
+	// "room:<name>" routes by the frame's Room tag (wire room-
+	// addressing, task 63); an unknown or absent room falls back
+	// to Status. The old currentRoom-based "room" keyword is
+	// retired with the single-room fallback.
 	function resolveTarget(target) {
 		if (target === "active") {
 			return tabs[activeTabId] || tabs.status;
 		}
-		if (target === "room") {
-			var id = currentRoom ? roomTabId(currentRoom) : "";
+		if (typeof target === "string" && target.indexOf("room:") === 0) {
+			var id = roomTabId(target.slice(5));
 			if (id && tabs[id]) { return tabs[id]; }
 			return tabs.status; // no live room tab — safety fallback
 		}
@@ -335,14 +339,15 @@
 		});
 	}
 
-	// appendLine adds a div with class cls to the target tab's log
-	// ("status" | "room" | "active"). Optional author (server From)
+	// appendLine adds a div with class cls to the target tab's log.
+	// Optional author (server From)
 	// renders as the accent segment (§11); every line carries a
 	// client-side arrival stamp (Q2 — local clock, right gutter).
 	// Lines landing on a non-active tab bump its unread badge;
 	// active-tab lines auto-scroll ONLY while pinned (§10) — an
 	// unpinned view is never yanked; the pill surfaces instead.
-	// Routing targets unchanged.
+	// Routing targets: "status" | "active" | "room:<name>" — room
+	// lines route by the frame's Room tag (task 63).
 	function appendLine(cls, text, target, author) {
 		if (typeof text !== "string" || text === "") { return; }
 		var tab = resolveTarget(target);
@@ -400,9 +405,12 @@
 	var handlers = {
 		message: function (data) {
 			if (data.From) {
-				// Room chat -> the live room tab (Q1 routing);
+				// Room chat routes by the frame's Room tag (task 63);
 				// author passed separately for the §11 accent segment.
-				appendLine("msg", data.Text || "", "room", data.From);
+				// A Room-less legacy frame falls back to Status — the
+				// currentRoom "room" keyword is retired.
+				appendLine("msg", data.Text || "",
+					data.Room ? "room:" + data.Room : "status", data.From);
 				return;
 			}
 			// System lines -> Status (Q1: system traffic own tab).
@@ -463,10 +471,14 @@
 			if (data.Enabled === "true") { input.focus(); }
 		},
 		userjoin: function (data) {
-			appendLine("msg system", data.User + " connected.", "status");
+			// Per-room render when the frame's Room tab is live;
+			// Status fallback otherwise (task 63).
+			appendLine("msg system", data.User + " connected.",
+				data.Room ? "room:" + data.Room : "status");
 		},
 		userleave: function (data) {
-			appendLine("msg system", data.User + " disconnected.", "status");
+			appendLine("msg system", data.User + " disconnected.",
+				data.Room ? "room:" + data.Room : "status");
 		},
 		resume: function (data) {
 			resumePending = false;

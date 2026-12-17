@@ -70,16 +70,17 @@ func (h *Hub) Leave(room string, sess *Session) (wasMember bool) {
 }
 
 // Broadcast delivers msg to every member of room except skip (the
-// sender). Delivery is non-blocking: slow sessions drop messages
-// rather than wedging the room (see Session.sendEnqueue). Membership
-// snapshot is taken under the lock; delivery happens after release so
-// a stalled socket can never block the lock holder.
+// sender). Every chat frame carries the target Room so clients route
+// per tab (task 63). Delivery is non-blocking: slow sessions drop
+// messages rather than wedging the room (see Session.sendEnqueue).
+// Membership snapshot is taken under the lock; delivery happens after
+// release so a stalled socket can never block the lock holder.
 func (h *Hub) Broadcast(room, fromName, text string, skip *Session) {
 	h.mu.Lock()
 	members := h.memberSnapshot(room, skip)
 	h.mu.Unlock()
 	m := Outbound{Type: MsgMessage, Data: map[string]string{
-		"Kind": "chat", "From": fromName, "Text": text}}
+		"Kind": "chat", "From": fromName, "Text": text, "Room": room}}
 	for _, s := range members {
 		s.sendEnqueue(m)
 	}
