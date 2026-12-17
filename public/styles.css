@@ -251,6 +251,25 @@ html {
 .dot[hidden] {
 	display: none;
 }
+/* Task 069: composer room-target label (doc Q4) — mono 12px fg-2.
+   [hidden] must win over display (the attribute is the on/off
+   switch). max-width + ellipsis is mechanical truncation only:
+   36ch fits every valid room name (32-char cap + "» " prefix);
+   anything longer (corrupt data) clips with an ellipsis. */
+.room-label {
+	font-family: var(--font-mono);
+	font-size: var(--fs-meta);
+	color: var(--fg-2);
+	max-width: 36ch;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	align-self: center;
+	flex-shrink: 0;
+}
+.room-label[hidden] {
+	display: none;
+}
 #stage {
 	flex: 1;
 	min-height: 0; /* §6: main owns the scroll chain */

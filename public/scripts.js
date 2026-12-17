@@ -22,6 +22,7 @@
 	var form = document.getElementById("input-box");
 	var wasPassword = false;
 	var secureCue = document.getElementById("secure-cue"); // §8 cue (item 52)
+	var roomLabel = document.getElementById("room-label"); // task 069 target label
 	var tabbar = document.getElementById("tabbar");
 	var stage = document.getElementById("stage");
 	var identityChip = document.getElementById("identity-chip");
@@ -263,7 +264,24 @@
 		}
 		clearBadge(id);
 		if (id === "status") { clearStatusDot(); } // task 068
+		updateRoomLabel(); // task 069 — label tracks the active tab
 		updateJumpPill(); // §10: pill reflects the newly-active panel
+	}
+
+	// Composer room-target label (task 069, doc Q4): "» roomname"
+	// while a room tab is active; hidden on Status and in the lobby
+	// (no room target — exactly the composer's untagged state).
+	// Reads activateTab state only; the active tab's accessible
+	// name is the screen-reader twin (label is aria-hidden).
+	function updateRoomLabel() {
+		var rec = tabs[activeTabId];
+		var room = rec && rec.kind === "room" ? rec.room : "";
+		if (room) {
+			roomLabel.textContent = "» " + room;
+			roomLabel.hidden = false;
+		} else {
+			roomLabel.hidden = true;
+		}
 	}
 
 	// resolveTarget maps a routing keyword to a live tab record.
