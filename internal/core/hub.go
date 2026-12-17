@@ -7,20 +7,29 @@ import (
 
 // Hub owns the room registry and mediates membership. All state is
 // guarded by mu, eliminating the unsynchronized map races from the
-// audit (servers, connections, users, guestlist).
+// audit (servers, connections, users, guestlist). Lock order:
+// Hub.mu -> Session.mu (Join/Leave mutate the session's room set
+// while holding mu) — never reversed.
 type Hub struct {
 	mu    sync.Mutex
 	rooms map[string]map[*Session]struct{}
 }
+
+// MaxRooms caps how many rooms one session may belong to at once
+// (owner-decided 8, 16 Dec; folded in from item 66): bounds resume
+// rejoin cost, registry size, and per-session fan-in. Enforced by
+// /connect — Hub.Join itself stays total (resume relies on that).
+const MaxRooms = 8
 
 // NewHub returns an empty hub.
 func NewHub() *Hub {
 	return &Hub{rooms: map[string]map[*Session]struct{}{}}
 }
 
-// Join adds sess to room. It reports the member count prior to the
-// join, so the caller can send a userjoin typed frame when the
-// room was previously empty or notify existing members.
+// Join adds sess to room (per-room idempotent — membership is a set).
+// It reports the member count prior to the join, so the caller can
+// send a userjoin typed frame when the room was previously empty or
+// notify existing members.
 func (h *Hub) Join(room string, sess *Session) (existing int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -31,34 +40,33 @@ func (h *Hub) Join(room string, sess *Session) (existing int) {
 	}
 	existing = len(set)
 	set[sess] = struct{}{}
-	sess.SetRoom(room)
+	sess.addRoom(room)
 	return existing
 }
 
-// Leave removes sess from its current room and reports whether it was
+// Leave removes sess from the given room and reports whether it was
 // a member. The room is deleted when it empties (the old hub leaked
 // empty servers, and worse, deleted while clients still held sends
 // directed at them).
-func (h *Hub) Leave(sess *Session) (room string, wasMember bool) {
+func (h *Hub) Leave(room string, sess *Session) (wasMember bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	room = sess.Room()
 	if room == "" {
-		return "", false
+		return false
 	}
 	set, ok := h.rooms[room]
 	if !ok {
-		return room, false
+		return false
 	}
 	if _, member := set[sess]; !member {
-		return room, false
+		return false
 	}
 	delete(set, sess)
-	sess.SetRoom("")
+	sess.removeRoom(room)
 	if len(set) == 0 {
 		delete(h.rooms, room)
 	}
-	return room, true
+	return true
 }
 
 // Broadcast delivers msg to every member of room except skip (the

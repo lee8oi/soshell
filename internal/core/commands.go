@@ -1,6 +1,7 @@
 package core
 
 import (
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -88,14 +89,22 @@ func (c *Ctx) Dispatch(line string) {
 	if len(args) == 0 {
 		return
 	}
-	inRoom := c.Session.Room() != ""
+	inRoom := c.Session.RoomCount() > 0
 
 	if !strings.HasPrefix(args[0], "/") {
 		if inRoom {
+			// Bare-line legacy clients address the sole room — there
+			// is no primary room, so a session in several rooms has
+			// no target until the Room-fielded envelope lands.
+			room := c.Session.soleRoom()
+			if room == "" {
+				c.Session.SendError("Connected to multiple rooms; chat needs a target room.")
+				return
+			}
 			// Chat: broadcast to every room member including the
 			// sender, so each client (sender included) sees the line
 			// prefixed with the sender's display name.
-			c.Hub.Broadcast(c.Session.Room(), c.Session.Name(), line, nil)
+			c.Hub.Broadcast(room, c.Session.Name(), line, nil)
 		} else {
 			c.Session.SendInfo(map[string]string{
 				"Hint": "Type /help for available commands.",
@@ -188,20 +197,27 @@ func init() {
 				// Clear LastRoom on EVERY /disconnect, member or not
 				// (member state can lag behind reality after hub-side
 				// reaping or a double-/disconnect; resume must land in
-				// the lobby regardless — auditor finding F4).
+				// the lobby regardless — auditor finding F4). The ""
+				// clear is set-wide: it wipes the stored room set.
 				c.Store.Tokens.TouchRoom(c.Session.resumeTokenOf(), "")
-				room := c.Session.Room()
+				rooms := c.Session.Rooms()
+				if len(rooms) == 0 {
+					c.Session.SendError("Not connected to a room.")
+					return
+				}
+				if len(rooms) > 1 {
+					c.Session.SendError("Usage: /disconnect <room> (rooms: " + strings.Join(rooms, ", ") + ")")
+					return
+				}
+				room := rooms[0]
 				// Typed `left` (F1): emitted while the leaver is still
 				// a member, so nil skip (userjoin convention) delivers
 				// it to them — the leaver's own leave signal. The
 				// userleave below stays after Leave, so no own-leave
 				// userleave reaches the leaver (leaves exclude sender).
-				if room != "" {
-					c.Hub.BroadcastTyped(room, Outbound{Type: MsgLeft, Data: map[string]string{
-						"Room": room}}, nil)
-				}
-				room, wasMember := c.Hub.Leave(c.Session)
-				if !wasMember {
+				c.Hub.BroadcastTyped(room, Outbound{Type: MsgLeft, Data: map[string]string{
+					"Room": room}}, nil)
+				if !c.Hub.Leave(room, c.Session) {
 					c.Session.SendError("Not connected to a room.")
 					return
 				}
@@ -212,7 +228,16 @@ func init() {
 		"who": {
 			desc: "list who is in the room",
 			handler: func(c *Ctx, _ []string) {
-				names := strings.Join(c.Hub.RoomMembers(c.Session.Room()), ", ")
+				rooms := c.Session.Rooms()
+				if len(rooms) > 1 {
+					c.Session.SendError("Usage: /who <room> (rooms: " + strings.Join(rooms, ", ") + ")")
+					return
+				}
+				room := ""
+				if len(rooms) == 1 {
+					room = rooms[0]
+				}
+				names := strings.Join(c.Hub.RoomMembers(room), ", ")
 				c.Session.SendInfo(map[string]string{"In room": names})
 			},
 		},
@@ -335,8 +360,11 @@ func init() {
 					c.Session.SendError("Invalid room name.")
 					return
 				}
-				if c.Session.Room() != "" {
-					c.Session.SendError("Already connected to a room. /disconnect first.")
+				// Cap on concurrent membership (owner-decided 8;
+				// item 66 folded in). An already-joined room does
+				// not re-count toward the cap.
+				if !c.Session.hasRoom(room) && c.Session.RoomCount() >= MaxRooms {
+					c.Session.SendError("You may join at most " + strconv.Itoa(MaxRooms) + " rooms.")
 					return
 				}
 				c.Hub.Join(room, c.Session)
@@ -355,6 +383,11 @@ func init() {
 	}
 	lobbyCommands["help"] = command{desc: "show available commands", handler: helpCommand(lobbyCommands)}
 	lobbyCommands["version"] = versionCommand
+	// /connect is ADD under multi-membership (task 62): reachable
+	// from the chat table too, so a session can join another room
+	// without disconnecting first. Duplicate-join notice copy is
+	// item 64's scope.
+	chatCommands["connect"] = lobbyCommands["connect"]
 }
 
 // versionCommand reports the build version. It lives in both command

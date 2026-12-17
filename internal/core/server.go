@@ -60,6 +60,13 @@ const (
 // a stalled consumer cannot wedge the writer goroutine.
 const writeTimeout = 8 * time.Second
 
+// sendBuf is the per-session outbound queue depth. Bumped 64 -> 128
+// alongside MaxRooms (item 66 folded into 62): a slow consumer's
+// shared FIFO absorbs a room-cap worth of fan-in bursts before
+// drop-on-full discards — head-of-line crowding between rooms is an
+// accepted residual (monitor, don't engineer further).
+const sendBuf = 128
+
 // Keepalive cadence, sized against the leeforest gateway's 120s idle
 // timeout (gateway docs mandate heartbeats every 20-30s) and a
 // generous pong grace window. Package vars (not consts) so tests can
@@ -87,10 +94,13 @@ type Session struct {
 	// (login/logout).
 	user *User
 
-	mu      sync.Mutex // guards the fields below
+	// mu guards the fields below. Lock order: Hub.mu -> Session.mu
+	// (Hub.Join/Leave hold Hub.mu while mutating the room set) —
+	// never reversed.
+	mu      sync.Mutex
 	closed  bool
-	room    string // current room; empty when in the lobby
-	onClose func() // teardown callback, invoked once
+	rooms   map[string]struct{} // rooms joined; empty = lobby (no primary room)
+	onClose func()              // teardown callback, invoked once
 
 	// resumeToken is the raw session-resume token bound to this
 	// session ("" when issuance failed). Guarded by mu.
@@ -100,25 +110,83 @@ type Session struct {
 // NewSession builds a session around a live connection.
 func NewSession(conn *ws.Conn, u *User) *Session {
 	return &Session{
-		send:    make(chan Outbound, 64),
+		send:    make(chan Outbound, sendBuf),
 		control: make(chan uint16, 1),
 		conn:    conn,
 		user:    u,
+		rooms:   map[string]struct{}{},
 	}
 }
 
-// Room returns the session's current room ("" = lobby).
-func (s *Session) Room() string {
+// Rooms returns a snapshot of the rooms this session belongs to.
+func (s *Session) Rooms() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.room
+	out := make([]string, 0, len(s.rooms))
+	for r := range s.rooms {
+		out = append(out, r)
+	}
+	return out
 }
 
-// SetRoom assigns the session's room.
+// RoomCount returns how many rooms this session belongs to (0 = lobby).
+func (s *Session) RoomCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.rooms)
+}
+
+// SetRoom replaces the room set with a single room ("" clears the
+// set). Single-room belief setter — production membership changes go
+// through Hub.Join/Leave (per-room add/remove); tests construct
+// session state directly with this.
 func (s *Session) SetRoom(name string) {
 	s.mu.Lock()
-	s.room = name
+	s.rooms = map[string]struct{}{}
+	if name != "" {
+		s.rooms[name] = struct{}{}
+	}
 	s.mu.Unlock()
+}
+
+// addRoom inserts one room membership. Called by Hub.Join while Hub.mu
+// is held (lock order Hub.mu -> Session.mu). Lazily initializes the
+// set so bare-constructed sessions (test fixtures) work.
+func (s *Session) addRoom(name string) {
+	s.mu.Lock()
+	if s.rooms == nil {
+		s.rooms = make(map[string]struct{})
+	}
+	s.rooms[name] = struct{}{}
+	s.mu.Unlock()
+}
+
+// removeRoom drops one room membership; the set empties into the lobby.
+func (s *Session) removeRoom(name string) {
+	s.mu.Lock()
+	delete(s.rooms, name)
+	s.mu.Unlock()
+}
+
+// hasRoom reports whether the session is a member of room.
+func (s *Session) hasRoom(name string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.rooms[name]
+	return ok
+}
+
+// soleRoom returns the session's only room, or "" when it is in none
+// or in several (there is no primary room to fall back on).
+func (s *Session) soleRoom() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.rooms) == 1 {
+		for r := range s.rooms {
+			return r
+		}
+	}
+	return ""
 }
 
 // sendEnqueue delivers m to the outbound queue without blocking the
@@ -272,7 +340,9 @@ func (s *Session) mintResumeToken(reg *TokenRegistry) *Outbound {
 	if reg == nil {
 		return nil
 	}
-	tok, err := reg.Mint(s.Name(), s.User().Authenticated(), s.Room())
+	// Sole room or "": there is no primary room to store when the
+	// session belongs to several (set-serialized resume comes later).
+	tok, err := reg.Mint(s.Name(), s.User().Authenticated(), s.soleRoom())
 	if err != nil {
 		log.Printf("core: mint resume token: %v", err)
 		return nil
@@ -426,10 +496,13 @@ func (srv *Server) ServeWS(w http.ResponseWriter, r *http.Request) {
 	done.Add(1)
 	sess.onClose = func() {
 		srv.untrack(sess)
-		if room := sess.Room(); room != "" {
-			srv.Hub.Leave(sess)
-			srv.Hub.BroadcastTyped(room, Outbound{Type: MsgUserLeave, Data: map[string]string{
-				"Room": room, "User": sess.Name()}}, sess)
+		// Leave ALL rooms the session belongs to, one userleave
+		// per room (skip = sess: leaves exclude the sender).
+		for _, room := range sess.Rooms() {
+			if srv.Hub.Leave(room, sess) {
+				srv.Hub.BroadcastTyped(room, Outbound{Type: MsgUserLeave, Data: map[string]string{
+					"Room": room, "User": sess.Name()}}, sess)
+			}
 		}
 		done.Done()
 	}
@@ -614,7 +687,7 @@ func (srv *Server) handleResume(sess *Session, token string) {
 	// Rejoin server-side state BEFORE minting the replacement so its
 	// LastRoom reflects the restored room (no frames yet).
 	rejoined := false
-	if room := e.LastRoom; room != "" && ValidRoom(room) && sess.Room() == "" {
+	if room := e.LastRoom; room != "" && ValidRoom(room) && sess.RoomCount() == 0 {
 		srv.Hub.Join(room, sess)
 		rejoined = true
 	}
