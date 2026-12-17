@@ -306,3 +306,122 @@ func TestAbsentTokenStaysSilent(t *testing.T) {
 // "Command not found"). It is covered in-package by
 // disconnect_orphan_test.go, which builds the orphan state directly
 // and asserts the outbound frames plus the registry.
+
+// TestMultiRoomResumeRestoresAllRooms: a session in two rooms whose
+// connection drops (refresh — no /disconnect) resumes into BOTH
+// rooms; joined frames arrive exactly once each in stored (join)
+// order, login/"resumed" fire once, and the session can act in the
+// restored rooms (task 065).
+func TestMultiRoomResumeRestoresAllRooms(t *testing.T) {
+	h := newHarness(t)
+	c := h.dial(t)
+	tok, name := c.firstResume()
+
+	c.send("/connect alpha")
+	if out := c.expect(core.MsgJoined); out.Data["Room"] != "alpha" {
+		t.Fatalf("joined alpha = %v", out.Data)
+	}
+	c.send("/connect beta")
+	if out := c.expect(core.MsgJoined); out.Data["Room"] != "beta" {
+		t.Fatalf("joined beta = %v", out.Data)
+	}
+
+	// Refresh: drop the connection WITHOUT /disconnect — server-side
+	// membership dissolves (onClose) but the stored room set keeps
+	// both rooms (the point of the interim-gap fix).
+	c.ws.Close()
+	time.Sleep(200 * time.Millisecond)
+
+	c2 := h.dial(t)
+	c2.firstResume() // consume the fresh connect-mint
+	c2.sendResume(tok)
+
+	var joined []string
+	logins, resumed := 0, 0
+loop:
+	for {
+		out := c2.recv()
+		switch out.Type {
+		case core.MsgLogin:
+			logins++
+			if out.Data["Name"] != name {
+				t.Fatalf("resumed name = %q, want %q", out.Data["Name"], name)
+			}
+		case core.MsgMessage:
+			if strings.Contains(out.Data["Text"], "resumed") {
+				resumed++
+			}
+		case core.MsgJoined:
+			joined = append(joined, out.Data["Room"])
+		case core.MsgResume: // reissue — last frame per wire order
+			break loop
+		}
+	}
+	if logins != 1 || resumed != 1 {
+		t.Fatalf("login=%d resumed=%d, want 1 each", logins, resumed)
+	}
+	if len(joined) != 2 || joined[0] != "alpha" || joined[1] != "beta" {
+		t.Fatalf("joined = %v, want [alpha beta] exactly once each (stored order)", joined)
+	}
+
+	// Membership is live on the resumed session.
+	c2.send("/who alpha")
+	found := false
+	for i := 0; i < 8; i++ {
+		out := c2.recv()
+		if out.Type == core.MsgInfo && strings.Contains(out.Data["In room"], name) {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("/who alpha does not list the resumed session")
+	}
+}
+
+// TestResumeRejoinFailureNotice: a stored set holding two restorable
+// rooms and one un-restorable name restores BOTH restorable rooms
+// (joined, stored order) and emits exactly one targeted notice for
+// the failure — existing frame types only, session-targeted
+// (task 065, owner decision 4 recreate-by-default).
+func TestResumeRejoinFailureNotice(t *testing.T) {
+	h := newHarness(t)
+	c := h.dial(t)
+	tok, _ := c.firstResume()
+
+	c.send("/connect alpha")
+	c.expect(core.MsgJoined)
+	c.send("/connect beta")
+	c.expect(core.MsgJoined)
+	// Corrupt one stored entry directly — /connect validates names,
+	// so production never stores one; this simulates bad disk data.
+	h.srv.Store.Tokens.AddRoom(tok, "bad name!")
+
+	c.ws.Close()
+	time.Sleep(200 * time.Millisecond)
+
+	c2 := h.dial(t)
+	c2.firstResume()
+	c2.sendResume(tok)
+
+	var joined []string
+	var notices []string
+loop:
+	for {
+		out := c2.recv()
+		switch out.Type {
+		case core.MsgJoined:
+			joined = append(joined, out.Data["Room"])
+		case core.MsgError:
+			notices = append(notices, out.Data["Text"])
+		case core.MsgResume: // reissue — last frame per wire order
+			break loop
+		}
+	}
+	if len(joined) != 2 || joined[0] != "alpha" || joined[1] != "beta" {
+		t.Fatalf("restorable rooms = %v, want [alpha beta]", joined)
+	}
+	if len(notices) != 1 || !strings.Contains(notices[0], "Could not rejoin bad name!") {
+		t.Fatalf("notices = %v, want exactly one 'Could not rejoin bad name!.'", notices)
+	}
+}

@@ -95,12 +95,12 @@ type Session struct {
 	user *User
 
 	// mu guards the fields below. Lock order: Hub.mu -> Session.mu
-	// (Hub.Join/Leave hold Hub.mu while mutating the room set) —
+	// (Hub.Join/Leave hold Hub.mu while mutating the room list) —
 	// never reversed.
 	mu      sync.Mutex
 	closed  bool
-	rooms   map[string]struct{} // rooms joined; empty = lobby (no primary room)
-	onClose func()              // teardown callback, invoked once
+	rooms   []string // join-ordered room list (cap MaxRooms); empty = lobby
+	onClose func()   // teardown callback, invoked once
 
 	// resumeToken is the raw session-resume token bound to this
 	// session ("" when issuance failed). Guarded by mu.
@@ -114,18 +114,16 @@ func NewSession(conn *ws.Conn, u *User) *Session {
 		control: make(chan uint16, 1),
 		conn:    conn,
 		user:    u,
-		rooms:   map[string]struct{}{},
 	}
 }
 
-// Rooms returns a snapshot of the rooms this session belongs to.
+// Rooms returns a snapshot of the rooms this session belongs to, in
+// join order (the stored resume order, task 065).
 func (s *Session) Rooms() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := make([]string, 0, len(s.rooms))
-	for r := range s.rooms {
-		out = append(out, r)
-	}
+	out := make([]string, len(s.rooms))
+	copy(out, s.rooms)
 	return out
 }
 
@@ -136,35 +134,45 @@ func (s *Session) RoomCount() int {
 	return len(s.rooms)
 }
 
-// SetRoom replaces the room set with a single room ("" clears the
-// set). Single-room belief setter — production membership changes go
+// SetRoom replaces the room list with a single room ("" clears it).
+// Single-room belief setter — production membership changes go
 // through Hub.Join/Leave (per-room add/remove); tests construct
 // session state directly with this.
 func (s *Session) SetRoom(name string) {
 	s.mu.Lock()
-	s.rooms = map[string]struct{}{}
-	if name != "" {
-		s.rooms[name] = struct{}{}
+	if name == "" {
+		s.rooms = nil
+	} else {
+		s.rooms = []string{name}
 	}
 	s.mu.Unlock()
 }
 
-// addRoom inserts one room membership. Called by Hub.Join while Hub.mu
-// is held (lock order Hub.mu -> Session.mu). Lazily initializes the
-// set so bare-constructed sessions (test fixtures) work.
+// addRoom appends one room membership (idempotent — membership is a
+// set, order is join order). Called by Hub.Join while Hub.mu is held
+// (lock order Hub.mu -> Session.mu).
 func (s *Session) addRoom(name string) {
 	s.mu.Lock()
-	if s.rooms == nil {
-		s.rooms = make(map[string]struct{})
+	for _, r := range s.rooms {
+		if r == name {
+			s.mu.Unlock()
+			return
+		}
 	}
-	s.rooms[name] = struct{}{}
+	s.rooms = append(s.rooms, name)
 	s.mu.Unlock()
 }
 
-// removeRoom drops one room membership; the set empties into the lobby.
+// removeRoom drops one room membership, preserving the join order of
+// the rest; the list empties into the lobby.
 func (s *Session) removeRoom(name string) {
 	s.mu.Lock()
-	delete(s.rooms, name)
+	for i, r := range s.rooms {
+		if r == name {
+			s.rooms = append(s.rooms[:i], s.rooms[i+1:]...)
+			break
+		}
+	}
 	s.mu.Unlock()
 }
 
@@ -172,8 +180,12 @@ func (s *Session) removeRoom(name string) {
 func (s *Session) hasRoom(name string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, ok := s.rooms[name]
-	return ok
+	for _, r := range s.rooms {
+		if r == name {
+			return true
+		}
+	}
+	return false
 }
 
 // soleRoom returns the session's only room, or "" when it is in none
@@ -182,9 +194,7 @@ func (s *Session) soleRoom() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.rooms) == 1 {
-		for r := range s.rooms {
-			return r
-		}
+		return s.rooms[0]
 	}
 	return ""
 }
@@ -330,19 +340,18 @@ func (s *Session) resumeTokenOf() string {
 }
 
 // mintResumeToken mints a replacement token for the session's current
-// identity and room and binds it, returning the reissue frame WITHOUT
-// enqueueing it. Callers that must complete token retirement before
-// any client-visible frame goes out (item 47: handleResume) enqueue
-// the frame themselves once retirement finishes. Best-effort: on
-// persistence failure the session continues without a new token and
-// nil is returned (a live token beats a dead one).
+// identity and join-ordered room set and binds it, returning the
+// reissue frame WITHOUT enqueueing it. Callers that must complete
+// token retirement before any client-visible frame goes out (item 47:
+// handleResume) enqueue the frame themselves once retirement
+// finishes. Best-effort: on persistence failure the session continues
+// without a new token and nil is returned (a live token beats a dead
+// one).
 func (s *Session) mintResumeToken(reg *TokenRegistry) *Outbound {
 	if reg == nil {
 		return nil
 	}
-	// Sole room or "": there is no primary room to store when the
-	// session belongs to several (set-serialized resume comes later).
-	tok, err := reg.Mint(s.Name(), s.User().Authenticated(), s.soleRoom())
+	tok, err := reg.Mint(s.Name(), s.User().Authenticated(), s.Rooms())
 	if err != nil {
 		log.Printf("core: mint resume token: %v", err)
 		return nil
@@ -644,7 +653,7 @@ func (srv *Server) keepalive(sess *Session, conn *ws.Conn, stop <-chan struct{})
 // finding F3, amends the original "silent" design).
 //
 // On success a REPLACEMENT token is minted after the rejoin (so its
-// LastRoom reflects the rejoined state) and the reissue frame is
+// room set reflects the rejoined state) and the reissue frame is
 // enqueued: the client stores the last resume frame it sees, which
 // without the reissue would be the connect-time mint that this
 // handler retires — leaving the client holding a dead token and
@@ -684,12 +693,24 @@ func (srv *Server) handleResume(sess *Session, token string) {
 	}
 	sess.setUser(u)
 	sess.setResumeToken(token)
-	// Rejoin server-side state BEFORE minting the replacement so its
-	// LastRoom reflects the restored room (no frames yet).
-	rejoined := false
-	if room := e.LastRoom; room != "" && ValidRoom(room) && sess.RoomCount() == 0 {
+	// REJOIN-ALL-EAGER (task 065, owner decision 4): every stored
+	// room is rejoined BEFORE minting the replacement (item 47 — the
+	// mint reflects the restored set). Hub.Join is total: rooms that
+	// died (empty-GC/restart) are recreated; only a stored name that
+	// fails ValidRoom is a true restore failure (targeted notice
+	// after retirement, below).
+	var rejoined []string
+	var failed []string
+	for _, room := range e.Rooms {
+		if room == "" {
+			continue // defensive: never stored; no notice
+		}
+		if !ValidRoom(room) {
+			failed = append(failed, room)
+			continue
+		}
 		srv.Hub.Join(room, sess)
-		rejoined = true
+		rejoined = append(rejoined, room)
 	}
 	// Retire tokens FIRST (item 47): mint the replacement, retire the
 	// presented token and the connect-mint, persist — all complete
@@ -706,16 +727,21 @@ func (srv *Server) handleResume(sess *Session, token string) {
 			reg.Delete(old)
 		}
 	}
-	// Client-visible frames AFTER retirement. Wire order matches the
-	// pre-item-47 sequence (login/status/message/joined, reissue last)
-	// so clients and tests see no protocol change.
+	// Client-visible frames AFTER retirement. Wire order: login /
+	// status / "resumed" once, then per-room joined + userjoin in
+	// stored order, restore-failure notices, reissue last (task 065;
+	// repeated joined frames are fine — the client's ensureRoomTab
+	// is idempotent and the last activates).
 	sess.sendEnqueue(Outbound{Type: MsgLogin, Data: map[string]string{"Name": u.Name}})
 	sess.SendStatus(u.Name)
 	sess.SendMessage("system", "Session resumed. Welcome back, "+u.Name)
-	if rejoined {
-		sess.sendEnqueue(Outbound{Type: MsgJoined, Data: map[string]string{"Room": e.LastRoom}})
-		srv.Hub.BroadcastTyped(e.LastRoom, Outbound{Type: MsgUserJoin, Data: map[string]string{
-			"Room": e.LastRoom, "User": u.Name}}, nil)
+	for _, room := range rejoined {
+		sess.sendEnqueue(Outbound{Type: MsgJoined, Data: map[string]string{"Room": room}})
+		srv.Hub.BroadcastTyped(room, Outbound{Type: MsgUserJoin, Data: map[string]string{
+			"Room": room, "User": u.Name}}, nil)
+	}
+	for _, room := range failed {
+		sess.SendError("Could not rejoin " + room + ".")
 	}
 	if reissue != nil {
 		sess.sendEnqueue(*reissue)

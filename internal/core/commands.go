@@ -215,12 +215,6 @@ func init() {
 		"disconnect": {
 			desc: "leave a room: /disconnect [<room>]",
 			handler: func(c *Ctx, args []string) {
-				// Clear LastRoom on EVERY /disconnect, member or not
-				// (member state can lag behind reality after hub-side
-				// reaping or a double-/disconnect; resume must land in
-				// the lobby regardless — auditor finding F4). The ""
-				// clear is set-wide: it wipes the stored room set.
-				c.Store.Tokens.TouchRoom(c.Session.resumeTokenOf(), "")
 				if len(args) > 1 {
 					c.Session.SendError("Usage: /disconnect [<room>]")
 					return
@@ -243,6 +237,13 @@ func init() {
 					c.Session.SendError("Usage: /disconnect [<room>] (rooms: " + strings.Join(rooms, ", ") + ")")
 					return
 				}
+				// F4 (task 065): remove the resolved room from the
+				// token's stored set on EVERY /disconnect that
+				// resolves one, member or not (hub-lag/orphan paths
+				// clear too — resume never resurrects a room the
+				// session tried to leave); the set empties only as
+				// its last room leaves.
+				c.Store.Tokens.RemoveRoom(c.Session.resumeTokenOf(), room)
 				if !c.Hub.Leave(room, c.Session) {
 					c.Session.SendError("Not connected to a room.")
 					return
@@ -420,7 +421,7 @@ func init() {
 					return
 				}
 				c.Hub.Join(room, c.Session)
-				c.Store.Tokens.TouchRoom(c.Session.resumeTokenOf(), room)
+				c.Store.Tokens.AddRoom(c.Session.resumeTokenOf(), room)
 				c.Session.sendEnqueue(Outbound{Type: MsgJoined, Data: map[string]string{"Room": room}})
 				c.Hub.BroadcastTyped(room, Outbound{Type: MsgUserJoin, Data: map[string]string{
 					"Room": room, "User": c.Session.Name()}}, nil)

@@ -13,7 +13,7 @@ import (
 // b64url string.
 func TestMintTokenShape(t *testing.T) {
 	r := newTokenRegistry(nil)
-	tok, err := r.Mint("Guest-abc", false, "")
+	tok, err := r.Mint("Guest-abc", false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +33,7 @@ func TestVerifyRoundTripAndSliding(t *testing.T) {
 	now := base
 	r.setClock(func() time.Time { return now })
 
-	tok, err := r.Mint("alice", true, "lobby")
+	tok, err := r.Mint("alice", true, []string{"lobby"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +42,7 @@ func TestVerifyRoundTripAndSliding(t *testing.T) {
 	if !ok {
 		t.Fatal("fresh token failed to verify")
 	}
-	if e.Name != "alice" || !e.Auth || e.LastRoom != "lobby" {
+	if e.Name != "alice" || !e.Auth || len(e.Rooms) != 1 || e.Rooms[0] != "lobby" {
 		t.Fatalf("entry mismatch: %+v", e)
 	}
 
@@ -69,7 +69,7 @@ func TestVerifyRoundTripAndSliding(t *testing.T) {
 // TestDeleteIsExhaustive ensures a deleted token is truly gone.
 func TestDeleteIsExhaustive(t *testing.T) {
 	r := newTokenRegistry(nil)
-	tok, err := r.Mint("bob", false, "")
+	tok, err := r.Mint("bob", false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestRegistrySurvivesRestart(t *testing.T) {
 	if err := st.Register("carol", "hunter2-pass", "c@example.com"); err != nil {
 		t.Fatal(err)
 	}
-	tok, err := st.Tokens.Mint("carol", true, "general")
+	tok, err := st.Tokens.Mint("carol", true, []string{"general"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +126,7 @@ func TestRegistrySurvivesRestart(t *testing.T) {
 	if !ok {
 		t.Fatal("token lost across restart")
 	}
-	if e.Name != "carol" || !e.Auth || e.LastRoom != "general" {
+	if e.Name != "carol" || !e.Auth || len(e.Rooms) != 1 || e.Rooms[0] != "general" {
 		t.Fatalf("entry mismatch after restart: %+v", e)
 	}
 
@@ -176,11 +176,11 @@ func TestSweepOnPersistEvictsExpired(t *testing.T) {
 
 	// Two tokens minted at base (both expiry base+7d): one will lapse,
 	// one gets its window slid forward by Verify.
-	expiredTok, err := st.Tokens.Mint("ghost", false, "")
+	expiredTok, err := st.Tokens.Mint("ghost", false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	liveTok, err := st.Tokens.Mint("alice", true, "lobby")
+	liveTok, err := st.Tokens.Mint("alice", true, []string{"lobby"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,5 +236,76 @@ func TestSweepOnPersistEvictsExpired(t *testing.T) {
 	}
 	if _, ok := st.Tokens.Verify(expiredTok); ok {
 		t.Fatal("expired token resurrected after sweep")
+	}
+}
+
+// TestLegacyV1DiskMigratesToV2: a v1 store file (last_room, no
+// rooms) loads under the v2 binary — the legacy room becomes a
+// one-element set — and the next persist writes version 2 with the
+// rooms field and no last_room; a reopen keeps the set intact
+// (task 065; the primary migration test).
+func TestLegacyV1DiskMigratesToV2(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "users.json")
+	raw := "legacy-raw-token-value" // arbitrary; only its hash rests on disk
+	v1 := diskFormat{
+		Version: 1,
+		Tokens: []tokenDiskEntry{{
+			Hash:     hashToken(raw),
+			Name:     "oldguest",
+			LastRoom: "general",
+			Expiry:   time.Now().Add(time.Hour),
+		}},
+	}
+	blob, err := json.MarshalIndent(v1, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, blob, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := OpenUserStore(path)
+	if err != nil {
+		t.Fatalf("open v1 file: %v", err)
+	}
+	e, ok := st.Tokens.Verify(raw)
+	if !ok {
+		t.Fatal("v1 token failed to verify after migration")
+	}
+	if len(e.Rooms) != 1 || e.Rooms[0] != "general" {
+		t.Fatalf("migrated rooms = %v, want [general]", e.Rooms)
+	}
+
+	// Round-trip: the next persist writes v2 (rooms, no last_room)
+	// and a reopen keeps the set intact.
+	if err := st.Persist(); err != nil {
+		t.Fatal(err)
+	}
+	blob, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d diskFormat
+	if err := json.Unmarshal(blob, &d); err != nil {
+		t.Fatal(err)
+	}
+	if d.Version != 2 {
+		t.Fatalf("persisted version = %d, want 2", d.Version)
+	}
+	if len(d.Tokens) != 1 || len(d.Tokens[0].Rooms) != 1 || d.Tokens[0].Rooms[0] != "general" {
+		t.Fatalf("persisted tokens = %+v, want one entry with rooms [general]", d.Tokens)
+	}
+	if d.Tokens[0].LastRoom != "" {
+		t.Fatalf("v1 last_room leaked into the v2 write: %q", d.Tokens[0].LastRoom)
+	}
+
+	st2, err := OpenUserStore(path)
+	if err != nil {
+		t.Fatalf("reopen v2 file: %v", err)
+	}
+	e2, ok := st2.Tokens.Verify(raw)
+	if !ok || len(e2.Rooms) != 1 || e2.Rooms[0] != "general" {
+		t.Fatalf("after v2 reopen: ok=%v rooms=%v, want [general]", ok, e2.Rooms)
 	}
 }

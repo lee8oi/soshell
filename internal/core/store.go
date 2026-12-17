@@ -74,8 +74,17 @@ func OpenUserStore(path string) (*UserStore, error) {
 		if err := json.Unmarshal(data, &disk); err != nil {
 			return nil, fmt.Errorf("parse %s: %w", path, err)
 		}
-		if disk.Version != 1 {
+		if disk.Version != 1 && disk.Version != 2 {
 			return nil, fmt.Errorf("%s: unsupported store version %d", path, disk.Version)
+		}
+		if disk.Version == 1 {
+			// v1 -> v2 migration (task 065): legacy last_room becomes
+			// a one-element room set; the next persist writes v2.
+			for i := range disk.Tokens {
+				if disk.Tokens[i].LastRoom != "" && len(disk.Tokens[i].Rooms) == 0 {
+					disk.Tokens[i].Rooms = []string{disk.Tokens[i].LastRoom}
+				}
+			}
 		}
 		for i := range disk.Users {
 			u := disk.Users[i]
@@ -104,7 +113,7 @@ func (st *UserStore) persistLocked() error {
 		st.Tokens.sweepExpired()
 		tokens = st.Tokens.snapshot()
 	}
-	blob, err := json.MarshalIndent(diskFormat{Version: 1, Users: users, Tokens: tokens}, "", "  ")
+	blob, err := json.MarshalIndent(diskFormat{Version: 2, Users: users, Tokens: tokens}, "", "  ")
 	if err != nil {
 		return err
 	}

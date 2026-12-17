@@ -18,19 +18,22 @@ const tokenEntropy = 32
 
 // ResumeEntry is the identity a resume token restores.
 type ResumeEntry struct {
-	Name     string    `json:"name"`
-	Auth     bool      `json:"auth"`
-	LastRoom string    `json:"last_room,omitempty"`
-	Expiry   time.Time `json:"expiry"`
+	Name   string    `json:"name"`
+	Auth   bool      `json:"auth"`
+	Rooms  []string  `json:"rooms,omitempty"` // join-ordered, cap MaxRooms
+	Expiry time.Time `json:"expiry"`
 }
 
 // tokenDiskEntry is the persisted form: the sha256 hex of the token is
-// the map key; the raw token itself never touches disk.
+// the map key; the raw token itself never touches disk. LastRoom is
+// the v1 field — parsed for migration only (diskFormat Version 1 ->
+// 2 turns it into a one-element Rooms); v2 writes omit it.
 type tokenDiskEntry struct {
 	Hash     string    `json:"hash"`
 	Name     string    `json:"name"`
 	Auth     bool      `json:"auth"`
-	LastRoom string    `json:"last_room,omitempty"`
+	LastRoom string    `json:"last_room,omitempty"` // v1 legacy
+	Rooms    []string  `json:"rooms,omitempty"`
 	Expiry   time.Time `json:"expiry"`
 }
 
@@ -62,21 +65,24 @@ func hashToken(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Mint issues a fresh resume token binding the given identity, stores
-// it hashed, persists the registry, and returns the raw b64url token.
-// Minting replaces nothing: callers wanting single-active-token
-// semantics must Delete the previous token first.
-func (r *TokenRegistry) Mint(name string, auth bool, lastRoom string) (string, error) {
+// Mint issues a fresh resume token binding the given identity and
+// room list (join-ordered), stores it hashed, persists the registry,
+// and returns the raw b64url token. Minting replaces nothing: callers
+// wanting single-active-token semantics must Delete the previous token
+// first. The rooms slice is copied (callers pass session snapshots).
+func (r *TokenRegistry) Mint(name string, auth bool, rooms []string) (string, error) {
 	raw := make([]byte, tokenEntropy)
 	if _, err := cryptorand.Read(raw); err != nil {
 		return "", err
 	}
 	token := base64.RawURLEncoding.EncodeToString(raw)
+	stored := make([]string, len(rooms))
+	copy(stored, rooms)
 	e := ResumeEntry{
-		Name:     name,
-		Auth:     auth,
-		LastRoom: lastRoom,
-		Expiry:   r.now().Add(tokenTTL),
+		Name:   name,
+		Auth:   auth,
+		Rooms:  stored,
+		Expiry: r.now().Add(tokenTTL),
 	}
 	r.mu.Lock()
 	r.entries[hashToken(token)] = e
@@ -109,11 +115,15 @@ func (r *TokenRegistry) Verify(token string) (ResumeEntry, bool) {
 	return e, ok && !expired
 }
 
-// UpdateRoom refreshes the room associated with the token bound to
-// this registry entry, if present. Called by /connect and /disconnect
-// so a later resume rejoins the right room. The token is identified by
-// its hash.
-func (r *TokenRegistry) updateRoomByToken(token, room string) {
+// AddRoom appends room to the token's stored room set (join order,
+// idempotent). Called by /connect so a later resume rejoins it. No
+// cap here: writes derive from session membership, which /connect
+// caps at MaxRooms (task 065 open-question note — no silent
+// truncation at the registry layer).
+func (r *TokenRegistry) AddRoom(token, room string) {
+	if token == "" || r == nil || room == "" {
+		return
+	}
 	key := hashToken(token)
 	r.mu.Lock()
 	e, ok := r.entries[key]
@@ -121,17 +131,40 @@ func (r *TokenRegistry) updateRoomByToken(token, room string) {
 		r.mu.Unlock()
 		return
 	}
-	e.LastRoom = room
+	for _, rm := range e.Rooms {
+		if rm == room {
+			r.mu.Unlock()
+			return
+		}
+	}
+	e.Rooms = append(e.Rooms, room)
 	r.entries[key] = e
 	r.mu.Unlock()
 }
 
-// TouchRoom updates the LastRoom of token ("" clears it).
-func (r *TokenRegistry) TouchRoom(token, room string) {
+// RemoveRoom drops room from the token's stored room set. Called by
+// /disconnect for the room being left (member or orphan — F4's
+// every-invocation clear, now at room granularity); the set empties
+// only as its last room leaves.
+func (r *TokenRegistry) RemoveRoom(token, room string) {
 	if token == "" || r == nil {
 		return
 	}
-	r.updateRoomByToken(token, room)
+	key := hashToken(token)
+	r.mu.Lock()
+	e, ok := r.entries[key]
+	if !ok {
+		r.mu.Unlock()
+		return
+	}
+	for i, rm := range e.Rooms {
+		if rm == room {
+			e.Rooms = append(e.Rooms[:i], e.Rooms[i+1:]...)
+			r.entries[key] = e
+			break
+		}
+	}
+	r.mu.Unlock()
 }
 
 // Delete removes the token if present and persists.
@@ -174,7 +207,7 @@ func (r *TokenRegistry) snapshot() []tokenDiskEntry {
 	for hash, e := range r.entries {
 		out = append(out, tokenDiskEntry{
 			Hash: hash, Name: e.Name, Auth: e.Auth,
-			LastRoom: e.LastRoom, Expiry: e.Expiry,
+			Rooms: e.Rooms, Expiry: e.Expiry,
 		})
 	}
 	return out
@@ -187,7 +220,7 @@ func (r *TokenRegistry) load(entries []tokenDiskEntry) {
 	for _, d := range entries {
 		r.entries[d.Hash] = ResumeEntry{
 			Name: d.Name, Auth: d.Auth,
-			LastRoom: d.LastRoom, Expiry: d.Expiry,
+			Rooms: d.Rooms, Expiry: d.Expiry,
 		}
 	}
 }

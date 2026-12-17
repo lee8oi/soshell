@@ -1,8 +1,11 @@
-/* In-package wire tests for the /disconnect TouchRoom fix (auditor
- * finding F4): TouchRoom(token, "") must run on EVERY /disconnect,
- * member or not. The non-member state — session believes it is in a
- * room (Room() set) but hub membership is gone (hub-side reap) — is
- * not constructible through the public lobby API (the chat command
+/* In-package wire tests for the /disconnect F4 registry fix (auditor
+ * finding F4): the resolved room must be removed from the token's
+ * stored room set on EVERY /disconnect, member or not (task 065 —
+ * the old unconditional TouchRoom(token, "") clear, now at room
+ * granularity; the set empties only as its last room leaves). The
+ * non-member state — session believes it is in a room (rooms set
+ * holds it) but hub membership is gone (hub-side reap) — is not
+ * constructible through the public lobby API (the chat command
  * table is unreachable from the lobby), so these tests build the
  * session state directly and drive the dispatcher over a real
  * websocket, asserting both the outbound frames and the registry.
@@ -69,14 +72,15 @@ func expectType(t *testing.T, c *ws.Conn, want string) Outbound {
 }
 
 // TestOrphanDisconnectClearsLastRoom: session believes it is in a
-// room (Room() set) but hub membership is gone (what a hub-side reap
-// dissolves); /disconnect errors "Not connected to a room." AND clears
-// the token's LastRoom, so a later resume lands in the lobby.
+// room (rooms list holds it) but hub membership is gone (what a
+// hub-side reap dissolves); /disconnect errors "Not connected to a
+// room." AND removes the resolved room from the token's stored set,
+// so a later resume lands in the lobby.
 func TestOrphanDisconnectClearsLastRoom(t *testing.T) {
 	var tok string
 	srv, url, sessCh := orphanServer(t, func(sess *Session, store *UserStore) {
 		var err error
-		tok, err = store.Tokens.Mint("ghost", false, "general")
+		tok, err = store.Tokens.Mint("ghost", false, []string{"general"})
 		if err != nil {
 			t.Errorf("mint: %v", err)
 		}
@@ -123,20 +127,20 @@ func TestOrphanDisconnectClearsLastRoom(t *testing.T) {
 	if !strings.Contains(out.Data["Text"], "Not connected") {
 		t.Fatalf("orphan disconnect error = %v", out.Data)
 	}
-	if e, ok := srv.Store.Tokens.Verify(tok); !ok || e.LastRoom != "" {
-		t.Fatalf("LastRoom survived orphan /disconnect: %+v ok=%v", e, ok)
+	if e, ok := srv.Store.Tokens.Verify(tok); !ok || len(e.Rooms) != 0 {
+		t.Fatalf("stored rooms survived orphan /disconnect: %+v ok=%v", e, ok)
 	}
 }
 
 // TestDoubleDisconnectClearsReseededLastRoom: first /disconnect takes
-// the member path (broadcasts typed `left`, clears LastRoom); a re-seed
-// of LastRoom (any interim write) must NOT survive a second
-// /disconnect — the non-member path clears too.
+// the member path (broadcasts typed `left`, removes the room from the
+// stored set); a re-seed of the stored room (any interim write) must
+// NOT survive a second /disconnect — the non-member path removes too.
 func TestDoubleDisconnectClearsReseededLastRoom(t *testing.T) {
 	var tok string
 	srv, url, sessCh := orphanServer(t, func(sess *Session, store *UserStore) {
 		var err error
-		tok, err = store.Tokens.Mint("ghost", false, "")
+		tok, err = store.Tokens.Mint("ghost", false, nil)
 		if err != nil {
 			t.Errorf("mint: %v", err)
 		}
@@ -173,21 +177,21 @@ func TestDoubleDisconnectClearsReseededLastRoom(t *testing.T) {
 	if !sawLeft {
 		t.Fatal("missing typed left frame on member path")
 	}
-	if e, ok := srv.Store.Tokens.Verify(tok); !ok || e.LastRoom != "" {
-		t.Fatalf("member /disconnect did not clear LastRoom: %+v ok=%v", e, ok)
+	if e, ok := srv.Store.Tokens.Verify(tok); !ok || len(e.Rooms) != 0 {
+		t.Fatalf("member /disconnect left stored rooms: %+v ok=%v", e, ok)
 	}
 
 	// Re-seed: token points at the room again while the session is a
-	// non-member (Room() is "" after Leave — set belief to exercise
-	// the chat table, as a half-reaped session would present).
-	srv.Store.Tokens.TouchRoom(tok, "general")
+	// non-member (rooms list is empty after Leave — set belief to
+	// exercise the chat table, as a half-reaped session would present).
+	srv.Store.Tokens.AddRoom(tok, "general")
 	sess.SetRoom("general") // belief only; hub membership is gone
 	ctx.Dispatch("/disconnect", "")
 	out := expectType(t, c, MsgError)
 	if !strings.Contains(out.Data["Text"], "Not connected") {
 		t.Fatalf("second disconnect error = %v", out.Data)
 	}
-	if e, ok := srv.Store.Tokens.Verify(tok); !ok || e.LastRoom != "" {
-		t.Fatalf("re-seeded LastRoom survived second /disconnect: %+v ok=%v", e, ok)
+	if e, ok := srv.Store.Tokens.Verify(tok); !ok || len(e.Rooms) != 0 {
+		t.Fatalf("re-seeded rooms survived second /disconnect: %+v ok=%v", e, ok)
 	}
 }
