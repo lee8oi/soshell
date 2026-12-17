@@ -595,12 +595,12 @@ func (srv *Server) readLoop(ctx *Ctx, sess *Session, conn *ws.Conn) error {
 					srv.handleResume(sess, in.Data["Token"])
 					continue
 				}
-				ctx.Route(in.Data["Text"])
+				ctx.Route(in.Data["Text"], in.Data["Room"])
 				continue
 			}
 		}
-		// Legacy raw-line protocol: bare text frames.
-		ctx.Route(string(data))
+		// Legacy raw-line protocol: bare text frames (untagged).
+		ctx.Route(string(data), "")
 	}
 }
 

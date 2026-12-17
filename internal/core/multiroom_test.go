@@ -71,13 +71,13 @@ func TestRoomCapEnforced(t *testing.T) {
 
 	ctx := NewCtx(sess, srv.Hub, srv.Store)
 	for i := 0; i < MaxRooms; i++ {
-		ctx.Dispatch(fmt.Sprintf("/connect room%d", i))
+		ctx.Dispatch(fmt.Sprintf("/connect room%d", i), "")
 	}
 	if got := sess.RoomCount(); got != MaxRooms {
 		t.Fatalf("RoomCount after %d joins = %d, want %d", MaxRooms, got, MaxRooms)
 	}
 
-	ctx.Dispatch("/connect overflow")
+	ctx.Dispatch("/connect overflow", "")
 	out := expectType(t, c, MsgError)
 	if !strings.Contains(out.Data["Text"], "at most 8 rooms") {
 		t.Fatalf("cap error = %q", out.Data["Text"])
@@ -87,6 +87,77 @@ func TestRoomCapEnforced(t *testing.T) {
 	}
 	if n := srv.Hub.RoomCount("overflow"); n != 0 {
 		t.Fatalf("overflow room has %d members, want 0", n)
+	}
+
+	// Duplicate-join at the cap is a notice, not a cap violation.
+	ctx.Dispatch("/connect room0", "")
+	out = expectType(t, c, MsgInfo)
+	if out.Data["Text"] != "Already in room0." {
+		t.Fatalf("dup-join notice = %q", out.Data["Text"])
+	}
+	if got := sess.RoomCount(); got != MaxRooms {
+		t.Fatalf("dup-join changed RoomCount: %d, want %d", got, MaxRooms)
+	}
+}
+
+// TestDispatchRoomTagging: the inbound envelope's Room tag targets
+// chat at a joined room; untagged lines fall back to the sole room
+// (legacy byte-compat) and error under multi; tags for unjoined rooms
+// are rejected server-side (task 64).
+func TestDispatchRoomTagging(t *testing.T) {
+	srv, url, sessCh := orphanServer(t, func(sess *Session, store *UserStore) {})
+	c, err := ws.ClientDial(url, 3*time.Second)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer c.Close()
+	sess := <-sessCh
+	defer sess.Close(1000)
+
+	ctx := NewCtx(sess, srv.Hub, srv.Store)
+
+	// Lobby: untagged chat is the hint path (no room to target).
+	ctx.Dispatch("hello", "")
+	if out := expectType(t, c, MsgInfo); out.Data["Hint"] == "" {
+		t.Fatalf("lobby chat hint = %v", out.Data)
+	}
+
+	ctx.Dispatch("/connect alpha", "")
+	expectType(t, c, MsgJoined)
+	// Single room + untagged: sole-room fallback (echo carries Room).
+	ctx.Dispatch("solo-hi", "")
+	if out := expectType(t, c, MsgMessage); out.Data["Room"] != "alpha" || out.Data["Text"] != "solo-hi" {
+		t.Fatalf("sole fallback echo = %v", out.Data)
+	}
+
+	ctx.Dispatch("/connect beta", "")
+	expectType(t, c, MsgJoined)
+	// Tagged chat targets the named joined room.
+	ctx.Dispatch("to-beta", "beta")
+	if out := expectType(t, c, MsgMessage); out.Data["Room"] != "beta" || out.Data["Text"] != "to-beta" {
+		t.Fatalf("tagged echo = %v", out.Data)
+	}
+	// Tag for an unjoined room: rejected server-side.
+	ctx.Dispatch("to-ghost", "ghost")
+	if out := expectType(t, c, MsgError); !strings.Contains(out.Data["Text"], "Not in ghost") {
+		t.Fatalf("unjoined tag error = %q", out.Data["Text"])
+	}
+	// Untagged chat under multi: accepted-error (no default target).
+	ctx.Dispatch("untagged", "")
+	if out := expectType(t, c, MsgError); !strings.Contains(out.Data["Text"], "multiple rooms") {
+		t.Fatalf("multi untagged error = %q", out.Data["Text"])
+	}
+
+	// Arg-taking /disconnect leaves ONLY the named room.
+	ctx.Dispatch("/disconnect beta", "")
+	expectType(t, c, MsgLeft)
+	if sess.RoomCount() != 1 || !sess.hasRoom("alpha") {
+		t.Fatalf("after /disconnect beta: rooms = %v, want [alpha]", sess.Rooms())
+	}
+	// Sole room again: untagged fallback works.
+	ctx.Dispatch("solo-again", "")
+	if out := expectType(t, c, MsgMessage); out.Data["Room"] != "alpha" || out.Data["Text"] != "solo-again" {
+		t.Fatalf("post-leave fallback echo = %v", out.Data)
 	}
 }
 

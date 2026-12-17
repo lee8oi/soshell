@@ -658,7 +658,14 @@
 	form.addEventListener("submit", function (ev) {
 		ev.preventDefault();
 		if (ws && ws.readyState === WebSocket.OPEN) {
-			ws.send(input.value);
+			// Envelope every line; tag it with the active tab's room
+			// (task 64) — commands ignore the tag, bare chat targets
+			// it server-side. Status has no room and stays untagged
+			// (sole-room fallback server-side).
+			var rec = tabs[activeTabId];
+			var data = { Text: input.value };
+			if (rec && rec.room) { data.Room = rec.room; }
+			ws.send(JSON.stringify({ Type: "message", Data: data }));
 			if (wasPassword) { setInputMask(false); }
 		}
 		input.value = "";

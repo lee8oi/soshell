@@ -93,7 +93,7 @@ func TestOrphanDisconnectClearsLastRoom(t *testing.T) {
 	defer sess.Close(1000)
 
 	ctx := NewCtx(sess, srv.Hub, srv.Store)
-	ctx.Dispatch("/disconnect")
+	ctx.Dispatch("/disconnect", "")
 
 	out := expectType(t, c, MsgError)
 	if !strings.Contains(out.Data["Text"], "Not connected") {
@@ -132,7 +132,7 @@ func TestDoubleDisconnectClearsReseededLastRoom(t *testing.T) {
 
 	// Member first call: membership is real.
 	srv.Hub.Join("general", sess)
-	ctx.Dispatch("/disconnect")
+	ctx.Dispatch("/disconnect", "")
 	sawLeft := false
 	c.SetReadDeadline(time.Now().Add(3 * time.Second))
 	for i := 0; i < 16 && !sawLeft; i++ {
@@ -158,7 +158,7 @@ func TestDoubleDisconnectClearsReseededLastRoom(t *testing.T) {
 	// the chat table, as a half-reaped session would present).
 	srv.Store.Tokens.TouchRoom(tok, "general")
 	sess.SetRoom("general") // belief only; hub membership is gone
-	ctx.Dispatch("/disconnect")
+	ctx.Dispatch("/disconnect", "")
 	out := expectType(t, c, MsgError)
 	if !strings.Contains(out.Data["Text"], "Not connected") {
 		t.Fatalf("second disconnect error = %v", out.Data)

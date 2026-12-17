@@ -28,11 +28,20 @@ type Ctx struct {
 	// May be nil in tests that don't care.
 	LoginLimiter *Limiter
 
-	// work receives inbound lines to be interpreted as commands/chat.
-	work chan string
+	// work receives inbound lines (with the envelope's Room tag,
+	// "" when untagged) to be interpreted as commands/chat.
+	work chan workItem
 
 	mu       sync.Mutex // guards promptCh
 	promptCh chan string
+}
+
+// workItem is one inbound line on its way to Dispatch. room carries
+// the envelope's Data["Room"] tag ("" = untagged/legacy line);
+// prompt-channel answers never carry it (room-agnostic by design).
+type workItem struct {
+	text string
+	room string
 }
 
 // NewCtx builds a context with its work queue.
@@ -41,15 +50,16 @@ func NewCtx(sess *Session, hub *Hub, store *UserStore) *Ctx {
 		Session: sess,
 		Hub:     hub,
 		Store:   store,
-		work:    make(chan string, 16),
+		work:    make(chan workItem, 16),
 	}
 }
 
 // Route delivers an inbound line: to an outstanding prompt if one is
 // waiting, else to the handler queue. Called by the reader goroutine.
 // The prompt channel is consumed on delivery — one prompt, one
-// answer, and no stale prompts swallowing later lines.
-func (c *Ctx) Route(line string) {
+// answer, and no stale prompts swallowing later lines. Prompt answers
+// are room-agnostic: only the line crosses, never the envelope Data.
+func (c *Ctx) Route(line, room string) {
 	c.mu.Lock()
 	ch := c.promptCh
 	c.promptCh = nil
@@ -58,14 +68,14 @@ func (c *Ctx) Route(line string) {
 		ch <- line
 		return
 	}
-	c.work <- line
+	c.work <- workItem{text: line, room: room}
 }
 
 // Handle executes inbound lines sequentially. It is the body of the
 // session's handler goroutine, stopping when the work queue closes.
 func (c *Ctx) Handle() {
-	for line := range c.work {
-		c.Dispatch(line)
+	for it := range c.work {
+		c.Dispatch(it.text, it.room)
 	}
 }
 
@@ -82,9 +92,12 @@ func (c *Ctx) CloseDrain() {
 }
 
 // Dispatch interprets one inbound line. Lines beginning with "/" are
-// commands; everything else is chat when in a room, or a hint when
-// not. Called only from the handler goroutine.
-func (c *Ctx) Dispatch(line string) {
+// commands (room-agnostic — they resolve rooms from their own args);
+// everything else is chat when in a room, targeted by the envelope's
+// Room tag with a sole-room fallback for untagged legacy lines, or a
+// hint when not in a room. room is "" for bare legacy lines. Called
+// only from the handler goroutine.
+func (c *Ctx) Dispatch(line, room string) {
 	args := SplitArgs(line)
 	if len(args) == 0 {
 		return
@@ -93,18 +106,26 @@ func (c *Ctx) Dispatch(line string) {
 
 	if !strings.HasPrefix(args[0], "/") {
 		if inRoom {
-			// Bare-line legacy clients address the sole room — there
-			// is no primary room, so a session in several rooms has
-			// no target until the Room-fielded envelope lands.
-			room := c.Session.soleRoom()
-			if room == "" {
-				c.Session.SendError("Connected to multiple rooms; chat needs a target room.")
+			target := room
+			if target == "" {
+				// Untagged line (legacy client): the sole room —
+				// byte-identical for single-room sessions; a session
+				// in several rooms has no default target (accepted).
+				target = c.Session.soleRoom()
+				if target == "" {
+					c.Session.SendError("Connected to multiple rooms; chat needs a target room.")
+					return
+				}
+			} else if !c.Session.hasRoom(target) {
+				// Server-accepted tag: chat only reaches rooms the
+				// sender belongs to.
+				c.Session.SendError("Not in " + target + ".")
 				return
 			}
 			// Chat: broadcast to every room member including the
 			// sender, so each client (sender included) sees the line
 			// prefixed with the sender's display name.
-			c.Hub.Broadcast(room, c.Session.Name(), line, nil)
+			c.Hub.Broadcast(target, c.Session.Name(), line, nil)
 		} else {
 			c.Session.SendInfo(map[string]string{
 				"Hint": "Type /help for available commands.",
@@ -192,24 +213,36 @@ func init() {
 	chatCommands = map[string]command{
 		"help": {desc: "show available commands"},
 		"disconnect": {
-			desc: "leave the current room",
-			handler: func(c *Ctx, _ []string) {
+			desc: "leave a room: /disconnect [<room>]",
+			handler: func(c *Ctx, args []string) {
 				// Clear LastRoom on EVERY /disconnect, member or not
 				// (member state can lag behind reality after hub-side
 				// reaping or a double-/disconnect; resume must land in
 				// the lobby regardless — auditor finding F4). The ""
 				// clear is set-wide: it wipes the stored room set.
 				c.Store.Tokens.TouchRoom(c.Session.resumeTokenOf(), "")
+				if len(args) > 1 {
+					c.Session.SendError("Usage: /disconnect [<room>]")
+					return
+				}
 				rooms := c.Session.Rooms()
-				if len(rooms) == 0 {
+				var room string
+				switch {
+				case len(args) == 1:
+					room = args[0]
+					if !c.Session.hasRoom(room) {
+						c.Session.SendError("Not in " + room + ".")
+						return
+					}
+				case len(rooms) == 1:
+					room = rooms[0]
+				case len(rooms) == 0:
 					c.Session.SendError("Not connected to a room.")
 					return
-				}
-				if len(rooms) > 1 {
-					c.Session.SendError("Usage: /disconnect <room> (rooms: " + strings.Join(rooms, ", ") + ")")
+				default: // several rooms, no arg — usage lists them
+					c.Session.SendError("Usage: /disconnect [<room>] (rooms: " + strings.Join(rooms, ", ") + ")")
 					return
 				}
-				room := rooms[0]
 				// Typed `left` (F1): emitted while the leaver is still
 				// a member, so nil skip (userjoin convention) delivers
 				// it to them — the leaver's own leave signal. The
@@ -226,16 +259,28 @@ func init() {
 			},
 		},
 		"who": {
-			desc: "list who is in the room",
-			handler: func(c *Ctx, _ []string) {
-				rooms := c.Session.Rooms()
-				if len(rooms) > 1 {
-					c.Session.SendError("Usage: /who <room> (rooms: " + strings.Join(rooms, ", ") + ")")
+			desc: "list who is in a room: /who [<room>]",
+			handler: func(c *Ctx, args []string) {
+				if len(args) > 1 {
+					c.Session.SendError("Usage: /who [<room>]")
 					return
 				}
-				room := ""
-				if len(rooms) == 1 {
+				rooms := c.Session.Rooms()
+				var room string
+				switch {
+				case len(args) == 1:
+					room = args[0]
+					if !c.Session.hasRoom(room) {
+						c.Session.SendError("Not in " + room + ".")
+						return
+					}
+				case len(rooms) == 1:
 					room = rooms[0]
+				case len(rooms) == 0:
+					room = "" // unreachable via the chat table; legacy empty listing
+				default: // several rooms, no arg — usage lists them
+					c.Session.SendError("Usage: /who [<room>] (rooms: " + strings.Join(rooms, ", ") + ")")
+					return
 				}
 				names := strings.Join(c.Hub.RoomMembers(room), ", ")
 				c.Session.SendInfo(map[string]string{"In room": names})
@@ -360,10 +405,16 @@ func init() {
 					c.Session.SendError("Invalid room name.")
 					return
 				}
+				// Idempotent duplicate-join: notice only — no re-Join
+				// and no joined/userjoin re-broadcast (co-members must
+				// not see a phantom rejoin). Not a cap violation.
+				if c.Session.hasRoom(room) {
+					c.Session.SendInfo(map[string]string{"Text": "Already in " + room + "."})
+					return
+				}
 				// Cap on concurrent membership (owner-decided 8;
-				// item 66 folded in). An already-joined room does
-				// not re-count toward the cap.
-				if !c.Session.hasRoom(room) && c.Session.RoomCount() >= MaxRooms {
+				// item 66 folded in); duplicate-join returned above.
+				if c.Session.RoomCount() >= MaxRooms {
 					c.Session.SendError("You may join at most " + strconv.Itoa(MaxRooms) + " rooms.")
 					return
 				}
@@ -385,8 +436,7 @@ func init() {
 	lobbyCommands["version"] = versionCommand
 	// /connect is ADD under multi-membership (task 62): reachable
 	// from the chat table too, so a session can join another room
-	// without disconnecting first. Duplicate-join notice copy is
-	// item 64's scope.
+	// without disconnecting first. Duplicate-join notice: task 64.
 	chatCommands["connect"] = lobbyCommands["connect"]
 }
 
