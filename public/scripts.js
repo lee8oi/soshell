@@ -464,6 +464,8 @@
 			activateTab(roomTabId(data.Room));
 		},
 		left: function (data) {
+			// Leaver-only delivery (072): every left this client
+			// sees IS its own — render the line and drop the tab.
 			appendLine("msg system", "Left " + data.Room + ".", "status");
 			handleRoomLeft(data.Room);
 		},
@@ -477,6 +479,9 @@
 				data.Room ? "room:" + data.Room : "status");
 		},
 		userleave: function (data) {
+			// Another member's departure (067 clause): userleave
+			// renders in the room tab and NEVER touches tab
+			// lifecycle — only the receiver's own left removes a tab.
 			appendLine("msg system", data.User + " disconnected.",
 				data.Room ? "room:" + data.Room : "status");
 		},
