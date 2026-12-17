@@ -222,6 +222,7 @@
 	function handleRoomLeft(room) {
 		if (currentRoom === room) { currentRoom = ""; }
 		removeRoomTab(room);
+		updateEmptyHint(); // task 071: last room gone — zero-room line
 	}
 
 	function clearBadge(id) {
@@ -312,6 +313,60 @@
 			roomLabel.hidden = false;
 		} else {
 			roomLabel.hidden = true;
+		}
+	}
+
+	// ===== Zero-room Status hint (task 071, doc Q7) =====
+	// Owner-decided copy, rendered verbatim. Zero-room = no room
+	// tabs client-side; the line shows ONLY in that state — the
+	// exact inverse of the 069 composer label — and hides the
+	// moment any room tab exists, including tabs restored by
+	// resume. Render-defensive: a marker attribute dedupes, so
+	// repeated zero-room entries (disconnect cycles, resume cycles)
+	// re-render ONE line and never stack. First-join silence:
+	// nothing renders speculatively — a page still holding a
+	// resume token waits for the restore verdict (resumePhase)
+	// before the hint may appear. Doc's fg-3 styling is advisory
+	// (this task touches scripts.js only); the line rides the
+	// existing .msg.system treatment shared with the client-
+	// authored "Connected."/"Left ..." lines.
+	var EMPTY_HINT = "Not in a room — /connect <room> joins one; /help lists commands.";
+
+	// Restore-verdict phase for the hint gate. resumePending (067-
+	// era rejection logic, untouched) clears on the CONNECT-MINT
+	// resume frame — the server enqueues that frame BEFORE it
+	// even reads the presented token — so it cannot tell pre-
+	// verdict from post-verdict. This machine can: "awaiting" =
+	// a token was presented this connect and no restore response
+	// has started; "restoring" = the login frame opened the
+	// restore sequence; "done" = verdict arrived (reissue frame =
+	// success, exact rejection error = failure); "idle" = no
+	// token presented (fresh guest — the server cannot give a
+	// token-less session rooms, so zero tabs is evidence from
+	// the first open).
+	var resumePhase = "idle";
+
+	function roomTabCount() {
+		var n = 0;
+		for (var i = 0; i < tabOrder.length; i++) {
+			var t = tabs[tabOrder[i]];
+			if (t && t.kind === "room") { n++; }
+		}
+		return n;
+	}
+
+	function updateEmptyHint() {
+		var st = tabs.status;
+		if (!st || !st.log) { return; }
+		var node = st.log.querySelector("[data-empty-hint]");
+		var settled = resumePhase === "idle" || resumePhase === "done";
+		var want = settled && roomTabCount() === 0;
+		if (want) {
+			if (node) { return; } // already on screen — never stack
+			var div = appendLine("msg system", EMPTY_HINT, "status");
+			if (div) { div.setAttribute("data-empty-hint", ""); }
+		} else if (node) {
+			node.parentNode.removeChild(node);
 		}
 	}
 
@@ -478,6 +533,7 @@
 		} else if (unread && tab.kind === "room") {
 			bumpUnread(tab.id);
 		}
+		return div; // task 071: callers may need to mark their line
 	}
 
 	// Input masking for password prompts: the server announces
@@ -541,12 +597,29 @@
 				setIdentity("");
 				setToken(""); // drop the rejected token; stop re-presenting it
 			}
+			// Hint verdict (task 071): the exact rejection ends a
+			// presented-resume restore — no reissue frame follows it.
+			// Rejoin-failure notices arrive DURING "restoring" and
+			// must not settle the phase; the reissue still follows.
+			if ((resumePhase === "awaiting" || resumePhase === "restoring") &&
+					data.Text && data.Text.indexOf("could not be restored") !== -1) {
+				resumePhase = "done";
+			}
+			updateEmptyHint();
 		},
 		clear: function () {
 			var t = tabs[activeTabId] || tabs.status;
 			while (t.log.firstChild) { t.log.removeChild(t.log.firstChild); }
 		},
-		login: function (data) { setIdentity(data.Name); },
+		login: function (data) {
+			setIdentity(data.Name);
+			// Hint gate (task 071): login is the first frame of a
+			// restore sequence — the verdict (reissue or rejection)
+			// is still ahead; also covers a connect-mint that never
+			// arrived (best-effort mint). Mid-session /login finds
+			// phase "idle"/"done" and passes through unchanged.
+			if (resumePhase === "awaiting") { resumePhase = "restoring"; }
+		},
 		logout: function (data) {
 			setIdentity("");
 			setToken(""); // /logout unbinds this device
@@ -557,6 +630,7 @@
 			ensureRoomTab(data.Room);
 			currentRoom = data.Room;
 			activateTab(roomTabId(data.Room));
+			updateEmptyHint(); // task 071: a room tab exists — hide the hint
 		},
 		left: function (data) {
 			// Leaver-only delivery (072): every left this client
@@ -584,6 +658,16 @@
 			resumePending = false;
 			setToken(data.Token);
 			setIdentity(data.Name);
+			// Hint verdict (task 071): a resume frame during
+			// "restoring" is the REISSUE — the restore outcome is
+			// now known (rooms may already be back as tabs). A
+			// frame while "awaiting" is the connect-mint, which the
+			// server enqueues BEFORE reading the presented token —
+			// NOT a verdict; stay gated. "idle" = fresh-guest token
+			// issuance or a mid-session reissue — already settled,
+			// the eval below is idempotent.
+			if (resumePhase === "restoring") { resumePhase = "done"; }
+			updateEmptyHint();
 		},
 	};
 
@@ -712,6 +796,13 @@
 				resumePending = true;
 				ws.send(JSON.stringify({ Type: "resume", Data: { Token: tok } }));
 			}
+			// Hint gate (task 071): a presented token opens the
+			// restore window — nothing may render until its verdict;
+			// a token-less connect is a fresh guest, so zero tabs is
+			// evidence from this first open. Re-runs on every
+			// reconnect episode with the same rules.
+			resumePhase = tok ? "awaiting" : "idle";
+			updateEmptyHint();
 		};
 
 		ws.onmessage = function (event) {
