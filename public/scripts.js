@@ -120,9 +120,11 @@
 		var log = panel.querySelector(".msg-log");
 		var badge = makeBadge();
 		btn.appendChild(badge);
+		var dot = makeDot();
+		btn.appendChild(dot);
 		tabs.status = {
 			id: "status", kind: "status", title: "Status",
-			btn: btn, panel: panel, log: log, badge: badge,
+			btn: btn, panel: panel, log: log, badge: badge, dot: dot,
 			unread: 0, room: ""
 		};
 		tabOrder.push("status");
@@ -196,14 +198,50 @@
 		t.unread = 0;
 		t.badge.hidden = true;
 		t.badge.textContent = "";
+		// Accessible twin: drop the count from the tab's name.
+		t.btn.removeAttribute("aria-label");
 	}
 
 	function bumpUnread(id) {
 		var t = tabs[id];
 		if (!t || id === activeTabId) { return; }
 		t.unread++;
-		t.badge.textContent = String(t.unread);
+		// 99+ caps on RENDER (task 068) — the counter keeps counting
+		// so clear-on-activate resets from the true total.
+		var shown = t.unread >= 100 ? "99+" : String(t.unread);
+		t.badge.textContent = shown;
 		t.badge.hidden = false;
+		// Accessible twin: the unread count rides the tab's
+		// accessible name (the visible badge alone is decorative).
+		// The label must CONTAIN the visible text (axe
+		// label-content-name-mismatch): title + badge text verbatim.
+		t.btn.setAttribute("aria-label", t.title + shown + " unread");
+	}
+
+	// Status attention dot (task 068): lit by an error arriving while
+	// Status is not the active tab; cleared when Status is activated.
+	// The dot span is aria-hidden — the Status tab's aria-label is
+	// its accessible twin.
+	function makeDot() {
+		var d = document.createElement("span");
+		d.className = "dot";
+		d.hidden = true;
+		d.setAttribute("aria-hidden", "true");
+		return d;
+	}
+
+	function lightStatusDot() {
+		var t = tabs.status;
+		if (!t || !t.dot) { return; }
+		t.dot.hidden = false;
+		t.btn.setAttribute("aria-label", "Status — new error");
+	}
+
+	function clearStatusDot() {
+		var t = tabs.status;
+		if (!t || !t.dot) { return; }
+		t.dot.hidden = true;
+		t.btn.removeAttribute("aria-label");
 	}
 
 	function activateTab(id) {
@@ -224,6 +262,7 @@
 			}
 		}
 		clearBadge(id);
+		if (id === "status") { clearStatusDot(); } // task 068
 		updateJumpPill(); // §10: pill reflects the newly-active panel
 	}
 
@@ -343,12 +382,14 @@
 	// Optional author (server From)
 	// renders as the accent segment (§11); every line carries a
 	// client-side arrival stamp (Q2 — local clock, right gutter).
-	// Lines landing on a non-active tab bump its unread badge;
-	// active-tab lines auto-scroll ONLY while pinned (§10) — an
-	// unpinned view is never yanked; the pill surfaces instead.
+	// Unread is CHAT-ONLY (task 068): only chat lines landing on a
+	// background ROOM tab bump the badge — presence/announcements,
+	// info, errors and prompts bump nothing; active-tab lines
+	// auto-scroll ONLY while pinned (§10) — an unpinned view is
+	// never yanked; the pill surfaces instead.
 	// Routing targets: "status" | "active" | "room:<name>" — room
 	// lines route by the frame's Room tag (task 63).
-	function appendLine(cls, text, target, author) {
+	function appendLine(cls, text, target, author, unread) {
 		if (typeof text !== "string" || text === "") { return; }
 		var tab = resolveTarget(target);
 		var div = document.createElement("div");
@@ -385,7 +426,7 @@
 		if (tab.id === activeTabId) {
 			if (pinnedBefore) { scrollToBottom(tab.log); }
 			updateJumpPill();
-		} else {
+		} else if (unread && tab.kind === "room") {
 			bumpUnread(tab.id);
 		}
 	}
@@ -408,9 +449,10 @@
 				// Room chat routes by the frame's Room tag (task 63);
 				// author passed separately for the §11 accent segment.
 				// A Room-less legacy frame falls back to Status — the
-				// currentRoom "room" keyword is retired.
+				// currentRoom "room" keyword is retired. Chat is the
+				// only unread-badge trigger (task 068).
 				appendLine("msg", data.Text || "",
-					data.Room ? "room:" + data.Room : "status", data.From);
+					data.Room ? "room:" + data.Room : "status", data.From, true);
 				return;
 			}
 			// System lines -> Status (Q1: system traffic own tab).
@@ -436,6 +478,10 @@
 		},
 		error: function (data) {
 			appendLine("msg error", data.Text, "status");
+			// Error-while-away (task 068): light the Status dot only
+			// when Status is not the visible tab — a visible error
+			// needs no marker. Info/notice frames never reach here.
+			if (activeTabId !== "status") { lightStatusDot(); }
 			// Resume-rejection notice: only the EXACT server rejection
 			// clears stored identity/token (auditor LOW, 15 Dec —
 			// narrowed from "any error while resumePending", which

@@ -239,6 +239,18 @@ html {
 .badge[hidden] {
 	display: none;
 }
+/* Task 068: Status attention dot — danger-tinted marker lit while an
+   error arrives away from the Status tab. Existing token only. */
+.dot {
+	display: inline-block;
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	background: var(--danger);
+}
+.dot[hidden] {
+	display: none;
+}
 #stage {
 	flex: 1;
 	min-height: 0; /* §6: main owns the scroll chain */
@@ -421,6 +433,7 @@ html {
 @media (prefers-reduced-motion: reduce) {
 	.jump-pill,
 	.badge,
+	.dot,
 	.tab,
 	.chip,
 	.secure-cue {
