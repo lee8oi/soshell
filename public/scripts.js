@@ -370,6 +370,59 @@
 		}
 	}
 
+	// ===== Stale-tab eviction (task 073; designer finding 7 + audit F2) =====
+	// Tabs are truth only when their membership is ACKNOWLEDGED (doc
+	// Q1); a resume verdict is evidence — use it. Two verdict-bound
+	// triggers, both riding existing machinery: (1) the EXACT resume
+	// rejection string -> drop every room tab (the fresh-guest
+	// fallback has zero membership); (2) restore SUCCESS -> rebuild
+	// to the ack set: joined frames observed while resumePhase ===
+	// "restoring" collect into restoreAcks, and the settling reissue
+	// drops any room tab not in that set. Neither fires on lifecycle
+	// frames — left/userleave stay the only lifecycle removals (067
+	// premise intact) — and rejoin notices during "restoring" neither
+	// settle the phase nor evict (they are a different string).
+	// Removal itself is removeRoomTab: the same plain-removal path
+	// 067/070 use, so the rec (badge, aria-label, focus handoff)
+	// dies with the tab — no dangling refs.
+	var restoreAcks = null; // null = not collecting (outside a restore)
+
+	// evictAllRoomTabs: rejection variant (designer rule). The
+	// rejection line stays in Status as the durable trace; the 071
+	// hint re-renders via the updateEmptyHint that follows.
+	function evictAllRoomTabs() {
+		var ids = tabOrder.slice(); // removeRoomTab mutates tabOrder
+		for (var i = 0; i < ids.length; i++) {
+			var t = tabs[ids[i]];
+			if (t && t.kind === "room") { removeRoomTab(t.room); }
+		}
+		restoreAcks = null;
+	}
+
+	// evictUnackedRoomTabs: subset-restore variant (audit F2). Runs
+	// ONLY at the settling reissue (restoring -> done) — never on a
+	// notice, never on a connect-mint or /login reissue (those find
+	// phase idle/awaiting). A tab whose room was not re-acked has
+	// no membership behind it: the server rejoins only e.Rooms, and
+	// /disconnect on it errors with no left arriving (072
+	// leaver-only) — a dead tab until something evicts it.
+	function evictUnackedRoomTabs() {
+		var acked = {};
+		if (restoreAcks) {
+			for (var i = 0; i < restoreAcks.length; i++) {
+				acked[restoreAcks[i]] = true;
+			}
+		}
+		var ids = tabOrder.slice();
+		for (var j = 0; j < ids.length; j++) {
+			var t = tabs[ids[j]];
+			if (t && t.kind === "room" && !acked[t.room]) {
+				removeRoomTab(t.room);
+			}
+		}
+		restoreAcks = null;
+	}
+
 	// resolveTarget maps a routing keyword to a live tab record.
 	// "room:<name>" routes by the frame's Room tag (wire room-
 	// addressing, task 63); an unknown or absent room falls back
@@ -587,23 +640,34 @@
 			// when Status is not the visible tab — a visible error
 			// needs no marker. Info/notice frames never reach here.
 			if (activeTabId !== "status") { lightStatusDot(); }
+			// Exact resume-rejection match. The string is shared by
+			// the token-clear and the eviction below; it is the ONLY
+			// error-path tab-removal trigger (task 073 rail) and
+			// cannot fire on "Could not rejoin ..." notices.
+			var rejected = !!data.Text &&
+				data.Text.indexOf("could not be restored") !== -1;
 			// Resume-rejection notice: only the EXACT server rejection
 			// clears stored identity/token (auditor LOW, 15 Dec —
 			// narrowed from "any error while resumePending", which
 			// could drop a still-valid token on an unrelated error).
-			if (resumePending && data.Text &&
-					data.Text.indexOf("could not be restored") !== -1) {
+			if (resumePending && rejected) {
 				resumePending = false;
 				setIdentity("");
 				setToken(""); // drop the rejected token; stop re-presenting it
 			}
-			// Hint verdict (task 071): the exact rejection ends a
-			// presented-resume restore — no reissue frame follows it.
-			// Rejoin-failure notices arrive DURING "restoring" and
-			// must not settle the phase; the reissue still follows.
-			if ((resumePhase === "awaiting" || resumePhase === "restoring") &&
-					data.Text && data.Text.indexOf("could not be restored") !== -1) {
-				resumePhase = "done";
+			// Task 073 rejection variant: rejection = fresh-guest
+			// fallback = zero membership, so every room tab is stale
+			// (the doc rejected a "lost tab" visual state outright).
+			// Evict all; the rejection line stays as the trace and
+			// updateEmptyHint below re-renders the 071 hint. Also
+			// settles the hint verdict — no reissue follows a
+			// rejection. Non-rejection errors (rejoin notices, usage
+			// errors) skip this entirely: tabs intact, phase intact.
+			if (rejected) {
+				evictAllRoomTabs();
+				if (resumePhase === "awaiting" || resumePhase === "restoring") {
+					resumePhase = "done";
+				}
 			}
 			updateEmptyHint();
 		},
@@ -618,7 +682,13 @@
 			// is still ahead; also covers a connect-mint that never
 			// arrived (best-effort mint). Mid-session /login finds
 			// phase "idle"/"done" and passes through unchanged.
-			if (resumePhase === "awaiting") { resumePhase = "restoring"; }
+			// Task 073: the awaiting->restoring edge also opens the
+			// ack collection window (restoreAcks reassigned here —
+			// a stale array from an earlier restore can never leak).
+			if (resumePhase === "awaiting") {
+				resumePhase = "restoring";
+				restoreAcks = [];
+			}
 		},
 		logout: function (data) {
 			setIdentity("");
@@ -630,6 +700,13 @@
 			ensureRoomTab(data.Room);
 			currentRoom = data.Room;
 			activateTab(roomTabId(data.Room));
+			// Task 073: joined acks observed while restoring form the
+			// ack set the settling reissue rebuilds tabs from (acks
+			// observed outside a restore — plain /connect — do not
+			// collect; those tabs are live membership by definition).
+			if (resumePhase === "restoring" && restoreAcks) {
+				restoreAcks.push(data.Room);
+			}
 			updateEmptyHint(); // task 071: a room tab exists — hide the hint
 		},
 		left: function (data) {
@@ -666,7 +743,13 @@
 			// NOT a verdict; stay gated. "idle" = fresh-guest token
 			// issuance or a mid-session reissue — already settled,
 			// the eval below is idempotent.
-			if (resumePhase === "restoring") { resumePhase = "done"; }
+			if (resumePhase === "restoring") {
+				resumePhase = "done";
+				// Task 073 F2: the settling reissue IS the success
+				// verdict — rebuild tabs to the observed ack set
+				// before the hint eval sees the final tab count.
+				evictUnackedRoomTabs();
+			}
 			updateEmptyHint();
 		},
 	};
