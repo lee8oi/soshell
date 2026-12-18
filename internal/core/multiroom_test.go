@@ -92,7 +92,7 @@ func TestRoomCapEnforced(t *testing.T) {
 	// Duplicate-join at the cap is a notice, not a cap violation.
 	ctx.Dispatch("/connect room0", "")
 	out = expectType(t, c, MsgInfo)
-	if out.Data["Text"] != "Already in room0." {
+	if out.Data["Text"] != "You're already in room0." {
 		t.Fatalf("dup-join notice = %q", out.Data["Text"])
 	}
 	if got := sess.RoomCount(); got != MaxRooms {
@@ -139,7 +139,7 @@ func TestDispatchRoomTagging(t *testing.T) {
 	}
 	// Tag for an unjoined room: rejected server-side.
 	ctx.Dispatch("to-ghost", "ghost")
-	if out := expectType(t, c, MsgError); !strings.Contains(out.Data["Text"], "Not in ghost") {
+	if out := expectType(t, c, MsgError); !strings.Contains(out.Data["Text"], "You're not in ghost") {
 		t.Fatalf("unjoined tag error = %q", out.Data["Text"])
 	}
 	// Untagged chat under multi: accepted-error (no default target).
@@ -229,5 +229,24 @@ func TestFanInSoak(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("control channel unresponsive under saturated data queue")
+	}
+}
+
+// TestEndSentence pins task 074's punctuation absorption: a composed
+// sentence gets its terminal "." only when the interpolated text does
+// not already end in punctuation — "bad name!" never yields "!.".
+func TestEndSentence(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"You're not in alpha", "You're not in alpha."},
+		{"You're not in bad name!", "You're not in bad name!"},
+		{"Could not rejoin bad name!", "Could not rejoin bad name!"},
+		{"Could not rejoin dev?", "Could not rejoin dev?"},
+		{"You're already in room0", "You're already in room0."},
+		{"", ""},
+	}
+	for _, tc := range cases {
+		if got := endSentence(tc.in); got != tc.want {
+			t.Errorf("endSentence(%q) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }

@@ -421,7 +421,10 @@ loop:
 	if len(joined) != 2 || joined[0] != "alpha" || joined[1] != "beta" {
 		t.Fatalf("restorable rooms = %v, want [alpha beta]", joined)
 	}
-	if len(notices) != 1 || !strings.Contains(notices[0], "Could not rejoin bad name!") {
-		t.Fatalf("notices = %v, want exactly one 'Could not rejoin bad name!.'", notices)
+	// Task 074: exact match — the punctuation-suffixed room composes
+	// CLEAN (absorption: trailing "!" of the name stands in for our
+	// terminal "."; "!." would fail this equality).
+	if len(notices) != 1 || notices[0] != "Could not rejoin bad name!" {
+		t.Fatalf("notices = %v, want exactly one %q", notices, "Could not rejoin bad name!")
 	}
 }

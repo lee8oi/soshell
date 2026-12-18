@@ -741,7 +741,10 @@ func (srv *Server) handleResume(sess *Session, token string) {
 			"Room": room, "User": u.Name}}, nil)
 	}
 	for _, room := range failed {
-		sess.SendError("Could not rejoin " + room + ".")
+		// Task 074: punctuation absorption — registry names are
+		// NOT ValidRoom-checked, so "bad name!" must not compose
+		// to "!." (endSentence lives in commands.go).
+		sess.SendError(endSentence("Could not rejoin " + room))
 	}
 	if reissue != nil {
 		sess.sendEnqueue(*reissue)

@@ -4,6 +4,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 )
 
 // command couples a help description with a handler. Handlers run on
@@ -118,8 +120,10 @@ func (c *Ctx) Dispatch(line, room string) {
 				}
 			} else if !c.Session.hasRoom(target) {
 				// Server-accepted tag: chat only reaches rooms the
-				// sender belongs to.
-				c.Session.SendError("Not in " + target + ".")
+				// sender belongs to. Copy pass (task 074): "You're
+				// not in ..." + punctuation absorption (the tag is
+				// free-form client input).
+				c.Session.SendError(endSentence("You're not in " + target))
 				return
 			}
 			// Chat: broadcast to every room member including the
@@ -213,7 +217,8 @@ func init() {
 	chatCommands = map[string]command{
 		"help": {desc: "show available commands"},
 		"disconnect": {
-			desc: "leave a room: /disconnect [<room>]",
+			// Task 074: help quotes the flattened usage shape.
+			desc: "leave a room: /disconnect <room>",
 			handler: func(c *Ctx, args []string) {
 				if len(args) > 1 {
 					c.Session.SendError("Usage: /disconnect [<room>]")
@@ -225,7 +230,9 @@ func init() {
 				case len(args) == 1:
 					room = args[0]
 					if !c.Session.hasRoom(room) {
-						c.Session.SendError("Not in " + room + ".")
+						// Task 074: refusal copy + absorption (the
+						// arg is free-form user input).
+						c.Session.SendError(endSentence("You're not in " + room))
 						return
 					}
 				case len(rooms) == 1:
@@ -234,7 +241,9 @@ func init() {
 					c.Session.SendError("Not connected to a room.")
 					return
 				default: // several rooms, no arg — usage lists them
-					c.Session.SendError("Usage: /disconnect [<room>] (rooms: " + strings.Join(rooms, ", ") + ")")
+					// Task 074: sentence shape, flattened from
+					// "[<room>]" (owner-approved wording).
+					c.Session.SendError("Usage: /disconnect <room> (rooms: " + strings.Join(rooms, ", ") + ")")
 					return
 				}
 				// F4 (task 065): remove the resolved room from the
@@ -261,7 +270,8 @@ func init() {
 			},
 		},
 		"who": {
-			desc: "list who is in a room: /who [<room>]",
+			// Task 074: help quotes the flattened usage shape.
+			desc: "list who is in a room: /who <room>",
 			handler: func(c *Ctx, args []string) {
 				if len(args) > 1 {
 					c.Session.SendError("Usage: /who [<room>]")
@@ -273,7 +283,8 @@ func init() {
 				case len(args) == 1:
 					room = args[0]
 					if !c.Session.hasRoom(room) {
-						c.Session.SendError("Not in " + room + ".")
+						// Task 074: refusal copy + absorption.
+						c.Session.SendError(endSentence("You're not in " + room))
 						return
 					}
 				case len(rooms) == 1:
@@ -281,7 +292,9 @@ func init() {
 				case len(rooms) == 0:
 					room = "" // unreachable via the chat table; legacy empty listing
 				default: // several rooms, no arg — usage lists them
-					c.Session.SendError("Usage: /who [<room>] (rooms: " + strings.Join(rooms, ", ") + ")")
+					// Task 074: sentence shape, flattened from
+					// "[<room>]" (owner-approved wording).
+					c.Session.SendError("Usage: /who <room> (rooms: " + strings.Join(rooms, ", ") + ")")
 					return
 				}
 				names := strings.Join(c.Hub.RoomMembers(room), ", ")
@@ -410,8 +423,10 @@ func init() {
 				// Idempotent duplicate-join: notice only — no re-Join
 				// and no joined/userjoin re-broadcast (co-members must
 				// not see a phantom rejoin). Not a cap violation.
+				// Task 074: softened copy (room already passed
+				// ValidRoom, so endSentence appends its "." here).
 				if c.Session.hasRoom(room) {
-					c.Session.SendInfo(map[string]string{"Text": "Already in " + room + "."})
+					c.Session.SendInfo(map[string]string{"Text": endSentence("You're already in " + room)})
 					return
 				}
 				// Cap on concurrent membership (owner-decided 8;
@@ -454,6 +469,24 @@ var versionCommand = command{
 // ValidRoom enforces room-name shape: word characters, 2-32 chars.
 func ValidRoom(name string) bool {
 	return len(name) >= 2 && len(name) <= 32 && nameRe.MatchString(name)
+}
+
+// endSentence appends a terminal "." unless the text already ends in
+// Unicode punctuation (task 074: a free-form room arg or an
+// unvalidated registry name like "bad name!" must never compose to
+// "!."-class double punctuation). The interpolated name keeps its
+// characters — only the composed sentence is tidied. Rooms that
+// pass ValidRoom are word-only and never take the absorb path; the
+// reachable carriers are user-typed args (Not in ...) and the
+// rejoin notice over the no-validate registry.
+func endSentence(s string) string {
+	if s == "" {
+		return s
+	}
+	if last, _ := utf8.DecodeLastRuneInString(s); last != utf8.RuneError && unicode.IsPunct(last) {
+		return s
+	}
+	return s + "."
 }
 
 // Prompt sends a plain-text prompt and waits on the handler goroutine
