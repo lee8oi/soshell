@@ -13,7 +13,7 @@ import (
 // use the prompt mechanism for interactive flows like registration.
 type command struct {
 	desc    string
-	handler func(c *Ctx, args []string)
+	handler func(c *Ctx, room string, args []string)
 }
 
 // Ctx bundles what a command handler needs. Session exposes only
@@ -148,7 +148,7 @@ func (c *Ctx) Dispatch(line, room string) {
 		c.Session.SendError("Command not found: " + cmdName)
 		return
 	}
-	cmd.handler(c, args[1:])
+	cmd.handler(c, room, args[1:])
 }
 
 // SplitArgs tokenizes a command line, honoring double/single/backtick
@@ -186,8 +186,8 @@ func SplitArgs(line string) []string {
 }
 
 // helpCommand builds a help handler over a table.
-func helpCommand(table map[string]command) func(c *Ctx, args []string) {
-	return func(c *Ctx, args []string) {
+func helpCommand(table map[string]command) func(c *Ctx, _ string, args []string) {
+	return func(c *Ctx, _ string, args []string) {
 		if len(args) == 0 {
 			names := ""
 			for name := range table {
@@ -219,7 +219,7 @@ func init() {
 		"part": {
 			// Task 074: help quotes the flattened usage shape.
 			desc: "leave a room: /part <room>",
-			handler: func(c *Ctx, args []string) {
+			handler: func(c *Ctx, _ string, args []string) {
 				if len(args) > 1 {
 					c.Session.SendError("Usage: /part [<room>]")
 					return
@@ -272,33 +272,49 @@ func init() {
 		"who": {
 			// Task 074: help quotes the flattened usage shape.
 			desc: "list who is in a room: /who <room>",
-			handler: func(c *Ctx, args []string) {
+			handler: func(c *Ctx, tag string, args []string) {
 				if len(args) > 1 {
 					c.Session.SendError("Usage: /who [<room>]")
 					return
 				}
-				rooms := c.Session.Rooms()
-				var room string
-				switch {
-				case len(args) == 1:
-					room = args[0]
-					if !c.Session.hasRoom(room) {
-						// Task 074: refusal copy + absorption.
-						c.Session.SendError(endSentence("You're not in " + room))
+				// E1 (auditor ruling, task 080): honor the envelope
+				// room tag ONLY for a bare /who in a room this
+				// session belongs to; otherwise ignore the tag and
+				// run the untagged logic (never error about a room,
+				// never list a foreign one — a crafted envelope
+				// must not leak foreign member lists).
+				tagged := len(args) == 0 && c.Session.hasRoom(tag)
+				room := tag
+				if !tagged {
+					rooms := c.Session.Rooms()
+					switch {
+					case len(args) == 1:
+						room = args[0]
+						if !c.Session.hasRoom(room) {
+							// Task 074: refusal copy + absorption.
+							c.Session.SendError(endSentence("You're not in " + room))
+							return
+						}
+					case len(rooms) == 1:
+						room = rooms[0]
+					case len(rooms) == 0:
+						room = "" // unreachable via the chat table; legacy empty listing
+					default: // several rooms, no arg — usage lists them
+						// Task 074: sentence shape, flattened from
+						// "[<room>]" (owner-approved wording).
+						c.Session.SendError("Usage: /who <room> (rooms: " + strings.Join(rooms, ", ") + ")")
 						return
 					}
-				case len(rooms) == 1:
-					room = rooms[0]
-				case len(rooms) == 0:
-					room = "" // unreachable via the chat table; legacy empty listing
-				default: // several rooms, no arg — usage lists them
-					// Task 074: sentence shape, flattened from
-					// "[<room>]" (owner-approved wording).
-					c.Session.SendError("Usage: /who <room> (rooms: " + strings.Join(rooms, ", ") + ")")
-					return
 				}
 				names := strings.Join(c.Hub.RoomMembers(room), ", ")
-				c.Session.SendInfo(map[string]string{"In room": names})
+				// Room rides the info frame ONLY at this bare-arg
+				// emission when the tag was honored (ruling §1) —
+				// never auto-attached inside SendInfo.
+				if tagged {
+					c.Session.SendInfo(map[string]string{"In room": names, "Room": room})
+				} else {
+					c.Session.SendInfo(map[string]string{"In room": names})
+				}
 			},
 		},
 	}
@@ -309,13 +325,13 @@ func init() {
 		"help": {desc: "show available commands"},
 		"clear": {
 			desc: "clear the message view",
-			handler: func(c *Ctx, _ []string) {
+			handler: func(c *Ctx, _ string, _ []string) {
 				c.Session.sendEnqueue(Outbound{Type: MsgClear})
 			},
 		},
 		"login": {
 			desc: "log into a registered account: /login <name>",
-			handler: func(c *Ctx, args []string) {
+			handler: func(c *Ctx, _ string, args []string) {
 				if len(args) != 1 {
 					c.Session.SendInfo(map[string]string{"Usage": "/login <name>"})
 					return
@@ -351,7 +367,7 @@ func init() {
 		},
 		"register": {
 			desc: "create an account: /register <name>",
-			handler: func(c *Ctx, args []string) {
+			handler: func(c *Ctx, _ string, args []string) {
 				if len(args) != 1 {
 					c.Session.SendInfo(map[string]string{"Usage": "/register <name>"})
 					return
@@ -390,7 +406,7 @@ func init() {
 		},
 		"logout": {
 			desc: "log out of the account",
-			handler: func(c *Ctx, _ []string) {
+			handler: func(c *Ctx, _ string, _ []string) {
 				if !c.Session.User().Authenticated() {
 					c.Session.SendError("Not logged in.")
 					return
@@ -410,7 +426,7 @@ func init() {
 		},
 		"join": {
 			desc: "join a room: /join <room>",
-			handler: func(c *Ctx, args []string) {
+			handler: func(c *Ctx, _ string, args []string) {
 				if len(args) != 1 {
 					c.Session.SendInfo(map[string]string{"Usage": "/join <room>"})
 					return
@@ -444,7 +460,7 @@ func init() {
 		},
 		"rooms": {
 			desc: "list active rooms",
-			handler: func(c *Ctx, _ []string) {
+			handler: func(c *Ctx, _ string, _ []string) {
 				c.Session.SendInfo(map[string]string{"Rooms": strings.Join(c.Hub.Rooms(), ", ")})
 			},
 		},
@@ -461,7 +477,7 @@ func init() {
 // tables — always available, room or lobby.
 var versionCommand = command{
 	desc: "show the soshell version",
-	handler: func(c *Ctx, args []string) {
+	handler: func(c *Ctx, _ string, args []string) {
 		c.Session.SendInfo(map[string]string{"Version": Version})
 	},
 }

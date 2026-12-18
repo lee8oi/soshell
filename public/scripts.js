@@ -630,8 +630,14 @@
 			setInputMask(data.Kind === "secure");
 		},
 		info: function (data) {
+			// Task 080 (auditor ruling): a Room key routes the info
+			// into that room's tab (shape as message at the message
+			// handler) and is SKIPPED when rendering — it is the
+			// routing key, not a line. Absent -> Status as before.
+			var target = data.Room ? "room:" + data.Room : "status";
 			Object.keys(data).forEach(function (k) {
-				appendLine("msg info", k === "Text" ? data[k] : k + ": " + data[k], "status");
+				if (k === "Room") { return; }
+				appendLine("msg info", k === "Text" ? data[k] : k + ": " + data[k], target);
 			});
 		},
 		error: function (data) {

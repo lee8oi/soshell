@@ -307,7 +307,7 @@ func TestJoinPartRename(t *testing.T) {
 	// F4 zero-room branch string itself (chat table, empty set) —
 	// in-package direct call; Dispatch routes 0-room lines to the
 	// lobby table, so this branch is unreachable through the wire.
-	chatCommands["part"].handler(ctx, nil)
+	chatCommands["part"].handler(ctx, "", nil)
 	out = expectType(t, c, MsgError)
 	if out.Data["Text"] != "Not connected to a room." {
 		t.Fatalf("0-room F4 error = %q", out.Data["Text"])
