@@ -1,17 +1,36 @@
 package core
 
 import (
-	"strconv"
 	"strings"
 	"sync"
 	"unicode"
 	"unicode/utf8"
 )
 
-// command couples a help description with a handler. Handlers run on
+// DROP-IN PATTERN — adding a command (task 081 registration seam;
+// owner direction 18 Dec — source-level only, no runtime loading):
+//
+//  1. Add (or extend) a family file in this package: cmd_room.go
+//     (join/part/who), cmd_session.go (login/register/logout),
+//     cmd_util.go (clear/rooms). Families are conventional, not
+//     enforced — a new family gets its own cmd_<family>.go.
+//  2. From that file's init(), register:
+//     RegisterChat("name", Command{desc: "...", handler: ...})
+//     — or RegisterLobby / RegisterBoth for dual-table commands.
+//  3. Handler signature: func(c *Ctx, room string, args []string).
+//     Nothing else to touch: Dispatch, /help, and both tables pick
+//     the command up automatically (help output derives from the
+//     tables at call time).
+//
+// INIT ORDER: the table maps are package-level vars, so they exist
+// before any init() runs; registrations only write those maps and
+// never depend on another file's init() having completed. Same-
+// package init() runs in filename order — do not rely on it.
+
+// Command couples a help description with a handler. Handlers run on
 // the session's handler goroutine (distinct from the reader) and may
 // use the prompt mechanism for interactive flows like registration.
-type command struct {
+type Command struct {
 	desc    string
 	handler func(c *Ctx, room string, args []string)
 }
@@ -186,7 +205,7 @@ func SplitArgs(line string) []string {
 }
 
 // helpCommand builds a help handler over a table.
-func helpCommand(table map[string]command) func(c *Ctx, _ string, args []string) {
+func helpCommand(table map[string]Command) func(c *Ctx, _ string, args []string) {
 	return func(c *Ctx, _ string, args []string) {
 		if len(args) == 0 {
 			names := ""
@@ -205,277 +224,53 @@ func helpCommand(table map[string]command) func(c *Ctx, _ string, args []string)
 	}
 }
 
-// chatCommands are available while connected to a room. help entries
-// are wired in init since helpCommand(table) is self-referential.
-var chatCommands map[string]command
+// ===== Command registration seam (task 081) =====
+// The drop-in pattern for adding a command is documented at the top
+// of this file.
 
-// lobbyCommands are available before joining a room. Wired in init
-// for the same reason.
-var lobbyCommands map[string]command
+// RegisterChat adds cmd to the in-room (chat) command table under
+// name (last registration wins on a duplicate name).
+func RegisterChat(name string, cmd Command) {
+	chatCommands[name] = cmd
+}
 
+// RegisterLobby adds cmd to the lobby command table (same overwrite
+// semantics as RegisterChat).
+func RegisterLobby(name string, cmd Command) {
+	lobbyCommands[name] = cmd
+}
+
+// RegisterBoth adds the same command value to both tables — for
+// commands reachable from the lobby and in-room alike (/join,
+// /version). Replaces the old chatCommands["join"] =
+// lobbyCommands["join"] retable (identical value-copy semantics).
+func RegisterBoth(name string, cmd Command) {
+	chatCommands[name] = cmd
+	lobbyCommands[name] = cmd
+}
+
+// chatCommands are available while connected to a room;
+// lobbyCommands before joining a room. Package-level vars: the maps
+// exist before any init() runs, so cross-file registration order is
+// irrelevant (init-order note in the file header).
+var (
+	chatCommands = map[string]Command{}
+	lobbyCommands = map[string]Command{}
+)
+
+// Meta commands register here with the registry: /help is per-table
+// (each closure captures its own table — read at call time, not init
+// time) and /version is shared. Family commands self-register from
+// their cmd_*.go files.
 func init() {
-	chatCommands = map[string]command{
-		"help": {desc: "show available commands"},
-		"part": {
-			// Task 074: help quotes the flattened usage shape.
-			desc: "leave a room: /part <room>",
-			handler: func(c *Ctx, _ string, args []string) {
-				if len(args) > 1 {
-					c.Session.SendError("Usage: /part [<room>]")
-					return
-				}
-				rooms := c.Session.Rooms()
-				var room string
-				switch {
-				case len(args) == 1:
-					room = args[0]
-					if !c.Session.hasRoom(room) {
-						// Task 074: refusal copy + absorption (the
-						// arg is free-form user input).
-						c.Session.SendError(endSentence("You're not in " + room))
-						return
-					}
-				case len(rooms) == 1:
-					room = rooms[0]
-				case len(rooms) == 0:
-					c.Session.SendError("Not connected to a room.")
-					return
-				default: // several rooms, no arg — usage lists them
-					// Task 074: sentence shape, flattened from
-					// "[<room>]" (owner-approved wording).
-					c.Session.SendError("Usage: /part <room> (rooms: " + strings.Join(rooms, ", ") + ")")
-					return
-				}
-				// F4 (task 065): remove the resolved room from the
-				// token's stored set on EVERY /part that
-				// resolves one, member or not (hub-lag/orphan paths
-				// clear too — resume never resurrects a room the
-				// session tried to leave); the set empties only as
-				// its last room leaves.
-				c.Store.Tokens.RemoveRoom(c.Session.resumeTokenOf(), room)
-				if !c.Hub.Leave(room, c.Session) {
-					c.Session.SendError("Not connected to a room.")
-					return
-				}
-				// Typed `left` (F1 → 072 ruling): LEAVER-ONLY via
-				// direct enqueue after the was-member check — every
-				// left the client sees is its own. Co-members learn
-				// of departures via the userleave below only; the
-				// orphan/non-member path above never reaches this
-				// emission (error-only).
-				c.Session.sendEnqueue(Outbound{Type: MsgLeft, Data: map[string]string{
-					"Room": room}})
-				c.Hub.BroadcastTyped(room, Outbound{Type: MsgUserLeave, Data: map[string]string{
-					"Room": room, "User": c.Session.Name()}}, nil)
-			},
-		},
-		"who": {
-			// Task 074: help quotes the flattened usage shape.
-			desc: "list who is in a room: /who <room>",
-			handler: func(c *Ctx, tag string, args []string) {
-				if len(args) > 1 {
-					c.Session.SendError("Usage: /who [<room>]")
-					return
-				}
-				// E1 (auditor ruling, task 080): honor the envelope
-				// room tag ONLY for a bare /who in a room this
-				// session belongs to; otherwise ignore the tag and
-				// run the untagged logic (never error about a room,
-				// never list a foreign one — a crafted envelope
-				// must not leak foreign member lists).
-				tagged := len(args) == 0 && c.Session.hasRoom(tag)
-				room := tag
-				if !tagged {
-					rooms := c.Session.Rooms()
-					switch {
-					case len(args) == 1:
-						room = args[0]
-						if !c.Session.hasRoom(room) {
-							// Task 074: refusal copy + absorption.
-							c.Session.SendError(endSentence("You're not in " + room))
-							return
-						}
-					case len(rooms) == 1:
-						room = rooms[0]
-					case len(rooms) == 0:
-						room = "" // unreachable via the chat table; legacy empty listing
-					default: // several rooms, no arg — usage lists them
-						// Task 074: sentence shape, flattened from
-						// "[<room>]" (owner-approved wording).
-						c.Session.SendError("Usage: /who <room> (rooms: " + strings.Join(rooms, ", ") + ")")
-						return
-					}
-				}
-				names := strings.Join(c.Hub.RoomMembers(room), ", ")
-				// Room rides the info frame ONLY at this bare-arg
-				// emission when the tag was honored (ruling §1) —
-				// never auto-attached inside SendInfo.
-				if tagged {
-					c.Session.SendInfo(map[string]string{"In room": names, "Room": room})
-				} else {
-					c.Session.SendInfo(map[string]string{"In room": names})
-				}
-			},
-		},
-	}
-	chatCommands["help"] = command{desc: "show available commands", handler: helpCommand(chatCommands)}
-	chatCommands["version"] = versionCommand
-
-	lobbyCommands = map[string]command{
-		"help": {desc: "show available commands"},
-		"clear": {
-			desc: "clear the message view",
-			handler: func(c *Ctx, _ string, _ []string) {
-				c.Session.sendEnqueue(Outbound{Type: MsgClear})
-			},
-		},
-		"login": {
-			desc: "log into a registered account: /login <name>",
-			handler: func(c *Ctx, _ string, args []string) {
-				if len(args) != 1 {
-					c.Session.SendInfo(map[string]string{"Usage": "/login <name>"})
-					return
-				}
-				ip := c.RemoteIP
-				acctKey := "acct:" + strings.ToLower(args[0])
-				ipKey := "ip:" + ip
-				lim := c.LoginLimiter
-				if !lim.Allow(acctKey) || !lim.Allow(ipKey) {
-					c.Session.SendError("Too many failed attempts. Try again later.")
-					return
-				}
-				pass, ok := c.PromptSecure("Password for " + args[0] + ":")
-				if !ok {
-					return
-				}
-				u, err := c.Store.Login(args[0], pass)
-				if err != nil {
-					lim.Fail(acctKey)
-					lim.Fail(ipKey)
-					c.Session.SendError("Login failed.")
-					return
-				}
-				lim.Success(acctKey)
-				lim.Success(ipKey)
-				c.Session.setUser(u)
-				c.Session.SendStatus(u.Name)
-				c.Session.sendEnqueue(Outbound{Type: MsgLogin, Data: map[string]string{"Name": u.Name}})
-				c.Session.SendMessage("system", "Welcome back, "+u.Name)
-				// Reissue the resume token under the account identity.
-				c.Session.issueResumeToken(c.Store.Tokens)
-			},
-		},
-		"register": {
-			desc: "create an account: /register <name>",
-			handler: func(c *Ctx, _ string, args []string) {
-				if len(args) != 1 {
-					c.Session.SendInfo(map[string]string{"Usage": "/register <name>"})
-					return
-				}
-				name := args[0]
-				email, ok := c.Prompt("Enter your email address:")
-				if !ok {
-					return
-				}
-				if !ValidEmail(email) {
-					c.Session.SendError("Bad email address.")
-					return
-				}
-				pass1, ok := c.PromptSecure("Enter a good password (8-72 characters):")
-				if !ok {
-					return
-				}
-				if !ValidPassword(pass1) {
-					c.Session.SendError("Password must be 8 to 72 characters long.")
-					return
-				}
-				pass2, ok := c.PromptSecure("Re-enter your password:")
-				if !ok {
-					return
-				}
-				if pass1 != pass2 {
-					c.Session.SendError("Failed! Passwords did not match.")
-					return
-				}
-				if err := c.Store.Register(name, pass1, email); err != nil {
-					c.Session.SendError(err.Error())
-					return
-				}
-				c.Session.SendMessage("system", "User account created (don't forget your password!)")
-			},
-		},
-		"logout": {
-			desc: "log out of the account",
-			handler: func(c *Ctx, _ string, _ []string) {
-				if !c.Session.User().Authenticated() {
-					c.Session.SendError("Not logged in.")
-					return
-				}
-				// Deleting the token unbinds this device: resume after
-				// /logout must start fresh (security requirement).
-				if tok := c.Session.resumeTokenOf(); tok != "" {
-					c.Store.Tokens.Delete(tok)
-					c.Session.setResumeToken("")
-				}
-				old := c.Session.Name()
-				c.Session.setUser(NewGuest())
-				c.Session.SendStatus(c.Session.Name())
-				c.Session.sendEnqueue(Outbound{Type: MsgLogout, Data: map[string]string{"Name": old}})
-				c.Session.SendMessage("system", "You have logged out.")
-			},
-		},
-		"join": {
-			desc: "join a room: /join <room>",
-			handler: func(c *Ctx, _ string, args []string) {
-				if len(args) != 1 {
-					c.Session.SendInfo(map[string]string{"Usage": "/join <room>"})
-					return
-				}
-				room := args[0]
-				if !ValidRoom(room) {
-					c.Session.SendError("Invalid room name.")
-					return
-				}
-				// Idempotent duplicate-join: notice only — no re-Join
-				// and no joined/userjoin re-broadcast (co-members must
-				// not see a phantom rejoin). Not a cap violation.
-				// Task 074: softened copy (room already passed
-				// ValidRoom, so endSentence appends its "." here).
-				if c.Session.hasRoom(room) {
-					c.Session.SendInfo(map[string]string{"Text": endSentence("You're already in " + room)})
-					return
-				}
-				// Cap on concurrent membership (owner-decided 8;
-				// item 66 folded in); duplicate-join returned above.
-				if c.Session.RoomCount() >= MaxRooms {
-					c.Session.SendError("You may join at most " + strconv.Itoa(MaxRooms) + " rooms.")
-					return
-				}
-				c.Hub.Join(room, c.Session)
-				c.Store.Tokens.AddRoom(c.Session.resumeTokenOf(), room)
-				c.Session.sendEnqueue(Outbound{Type: MsgJoined, Data: map[string]string{"Room": room}})
-				c.Hub.BroadcastTyped(room, Outbound{Type: MsgUserJoin, Data: map[string]string{
-					"Room": room, "User": c.Session.Name()}}, nil)
-			},
-		},
-		"rooms": {
-			desc: "list active rooms",
-			handler: func(c *Ctx, _ string, _ []string) {
-				c.Session.SendInfo(map[string]string{"Rooms": strings.Join(c.Hub.Rooms(), ", ")})
-			},
-		},
-	}
-	lobbyCommands["help"] = command{desc: "show available commands", handler: helpCommand(lobbyCommands)}
-	lobbyCommands["version"] = versionCommand
-	// /join is ADD under multi-membership (task 62): reachable
-	// from the chat table too, so a session can join another room
-	// without leaving first. Duplicate-join notice: task 64.
-	chatCommands["join"] = lobbyCommands["join"]
+	RegisterChat("help", Command{desc: "show available commands", handler: helpCommand(chatCommands)})
+	RegisterLobby("help", Command{desc: "show available commands", handler: helpCommand(lobbyCommands)})
+	RegisterBoth("version", versionCommand)
 }
 
 // versionCommand reports the build version. It lives in both command
 // tables — always available, room or lobby.
-var versionCommand = command{
+var versionCommand = Command{
 	desc: "show the soshell version",
 	handler: func(c *Ctx, _ string, args []string) {
 		c.Session.SendInfo(map[string]string{"Version": Version})
