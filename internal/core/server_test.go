@@ -144,11 +144,11 @@ func TestRoomChatBroadcast(t *testing.T) {
 	a := h.dial(t)
 	b := h.dial(t)
 
-	a.send("/connect general")
+	a.send("/join general")
 	if out := a.expect(core.MsgJoined); out.Data["Room"] != "general" {
 		t.Fatalf("joined = %v", out.Data)
 	}
-	b.send("/connect general")
+	b.send("/join general")
 	if out := b.expect(core.MsgJoined); out.Data["Room"] != "general" {
 		t.Fatalf("joined = %v", out.Data)
 	}

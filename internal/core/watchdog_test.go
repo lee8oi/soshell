@@ -81,11 +81,11 @@ func TestPingDoesNotBroadcast(t *testing.T) {
 	b := h.dial(t)
 	b.firstResume()
 
-	a.send("/connect general")
+	a.send("/join general")
 	if out := a.expect(core.MsgJoined); out.Data["Room"] != "general" {
 		t.Fatalf("a joined = %v", out.Data)
 	}
-	b.send("/connect general")
+	b.send("/join general")
 	if out := b.expect(core.MsgJoined); out.Data["Room"] != "general" {
 		t.Fatalf("b joined = %v", out.Data)
 	}

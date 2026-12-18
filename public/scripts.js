@@ -161,9 +161,9 @@
 		closeGlyph.addEventListener("click", function (ev) {
 			ev.stopPropagation(); // the tab's own click must not fire
 			// Deliberate client-authored command: the server
-			// validates membership exactly as a typed /disconnect
+			// validates membership exactly as a typed /part
 			// (064); the leaver-only left frame removes this tab.
-			sendLine("/disconnect " + room);
+			sendLine("/part " + room);
 		});
 		btn.appendChild(closeGlyph);
 
@@ -330,7 +330,7 @@
 	// (this task touches scripts.js only); the line rides the
 	// existing .msg.system treatment shared with the client-
 	// authored "Connected."/"Left ..." lines.
-	var EMPTY_HINT = "Not in a room — /connect <room> joins one; /help lists commands.";
+	var EMPTY_HINT = "Not in a room — /join <room> joins one.";
 
 	// Restore-verdict phase for the hint gate. resumePending (067-
 	// era rejection logic, untouched) clears on the CONNECT-MINT
@@ -404,7 +404,7 @@
 	// notice, never on a connect-mint or /login reissue (those find
 	// phase idle/awaiting). A tab whose room was not re-acked has
 	// no membership behind it: the server rejoins only e.Rooms, and
-	// /disconnect on it errors with no left arriving (072
+	// /part on it errors with no left arriving (072
 	// leaver-only) — a dead tab until something evicts it.
 	function evictUnackedRoomTabs() {
 		var acked = {};
@@ -702,7 +702,7 @@
 			activateTab(roomTabId(data.Room));
 			// Task 073: joined acks observed while restoring form the
 			// ack set the settling reissue rebuilds tabs from (acks
-			// observed outside a restore — plain /connect — do not
+			// observed outside a restore — plain /join — do not
 			// collect; those tabs are live membership by definition).
 			if (resumePhase === "restoring" && restoreAcks) {
 				restoreAcks.push(data.Room);
@@ -962,7 +962,7 @@
 	tabbar.addEventListener("keydown", function (ev) {
 		// Close-as-leave keyboard path (task 070): Delete (or
 		// Backspace — the key labeled Delete on macOS) on a focused
-		// room tab issues /disconnect for that tab's room. Scoped to
+		// room tab issues /part for that tab's room. Scoped to
 		// the tab element itself so Delete on a panel never fires.
 		if (ev.key === "Delete" || ev.key === "Backspace") {
 			if (!ev.altKey && !ev.ctrlKey && !ev.metaKey) {
@@ -970,7 +970,7 @@
 				var closeRec = tabEl ? tabs[tabEl.getAttribute("data-tab-id")] : null;
 				if (closeRec && closeRec.kind === "room") {
 					ev.preventDefault();
-					sendLine("/disconnect " + closeRec.room);
+					sendLine("/part " + closeRec.room);
 					return;
 				}
 			}

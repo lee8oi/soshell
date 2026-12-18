@@ -1,6 +1,6 @@
-/* In-package wire tests for the /disconnect F4 registry fix (auditor
+/* In-package wire tests for the /part F4 registry fix (auditor
  * finding F4): the resolved room must be removed from the token's
- * stored room set on EVERY /disconnect, member or not (task 065 —
+ * stored room set on EVERY /part, member or not (task 065 —
  * the old unconditional TouchRoom(token, "") clear, now at room
  * granularity; the set empties only as its last room leaves). The
  * non-member state — session believes it is in a room (rooms set
@@ -73,7 +73,7 @@ func expectType(t *testing.T, c *ws.Conn, want string) Outbound {
 
 // TestOrphanDisconnectClearsLastRoom: session believes it is in a
 // room (rooms list holds it) but hub membership is gone (what a
-// hub-side reap dissolves); /disconnect errors "Not connected to a
+// hub-side reap dissolves); /part errors "Not connected to a
 // room." AND removes the resolved room from the token's stored set,
 // so a later resume lands in the lobby.
 func TestOrphanDisconnectClearsLastRoom(t *testing.T) {
@@ -97,9 +97,9 @@ func TestOrphanDisconnectClearsLastRoom(t *testing.T) {
 	defer sess.Close(1000)
 
 	ctx := NewCtx(sess, srv.Hub, srv.Store)
-	ctx.Dispatch("/disconnect", "")
+	ctx.Dispatch("/part", "")
 
-	// 072: orphan /disconnect is error-only — scan the whole stream
+	// 072: orphan /part is error-only — scan the whole stream
 	// up to the error; a left frame anywhere is a failure.
 	c.SetReadDeadline(time.Now().Add(3 * time.Second))
 	var out Outbound
@@ -114,7 +114,7 @@ func TestOrphanDisconnectClearsLastRoom(t *testing.T) {
 			continue
 		}
 		if m.Type == MsgLeft {
-			t.Fatal("orphan /disconnect emitted a left frame")
+			t.Fatal("orphan /part emitted a left frame")
 		}
 		if m.Type == MsgError {
 			out = m
@@ -122,20 +122,20 @@ func TestOrphanDisconnectClearsLastRoom(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Fatal("no error frame from orphan /disconnect")
+		t.Fatal("no error frame from orphan /part")
 	}
 	if !strings.Contains(out.Data["Text"], "Not connected") {
 		t.Fatalf("orphan disconnect error = %v", out.Data)
 	}
 	if e, ok := srv.Store.Tokens.Verify(tok); !ok || len(e.Rooms) != 0 {
-		t.Fatalf("stored rooms survived orphan /disconnect: %+v ok=%v", e, ok)
+		t.Fatalf("stored rooms survived orphan /part: %+v ok=%v", e, ok)
 	}
 }
 
-// TestDoubleDisconnectClearsReseededLastRoom: first /disconnect takes
+// TestDoubleDisconnectClearsReseededLastRoom: first /part takes
 // the member path (broadcasts typed `left`, removes the room from the
 // stored set); a re-seed of the stored room (any interim write) must
-// NOT survive a second /disconnect — the non-member path removes too.
+// NOT survive a second /part — the non-member path removes too.
 func TestDoubleDisconnectClearsReseededLastRoom(t *testing.T) {
 	var tok string
 	srv, url, sessCh := orphanServer(t, func(sess *Session, store *UserStore) {
@@ -160,7 +160,7 @@ func TestDoubleDisconnectClearsReseededLastRoom(t *testing.T) {
 
 	// Member first call: membership is real.
 	srv.Hub.Join("general", sess)
-	ctx.Dispatch("/disconnect", "")
+	ctx.Dispatch("/part", "")
 	sawLeft := false
 	c.SetReadDeadline(time.Now().Add(3 * time.Second))
 	for i := 0; i < 16 && !sawLeft; i++ {
@@ -178,7 +178,7 @@ func TestDoubleDisconnectClearsReseededLastRoom(t *testing.T) {
 		t.Fatal("missing typed left frame on member path")
 	}
 	if e, ok := srv.Store.Tokens.Verify(tok); !ok || len(e.Rooms) != 0 {
-		t.Fatalf("member /disconnect left stored rooms: %+v ok=%v", e, ok)
+		t.Fatalf("member /part left stored rooms: %+v ok=%v", e, ok)
 	}
 
 	// Re-seed: token points at the room again while the session is a
@@ -186,12 +186,12 @@ func TestDoubleDisconnectClearsReseededLastRoom(t *testing.T) {
 	// exercise the chat table, as a half-reaped session would present).
 	srv.Store.Tokens.AddRoom(tok, "general")
 	sess.SetRoom("general") // belief only; hub membership is gone
-	ctx.Dispatch("/disconnect", "")
+	ctx.Dispatch("/part", "")
 	out := expectType(t, c, MsgError)
 	if !strings.Contains(out.Data["Text"], "Not connected") {
 		t.Fatalf("second disconnect error = %v", out.Data)
 	}
 	if e, ok := srv.Store.Tokens.Verify(tok); !ok || len(e.Rooms) != 0 {
-		t.Fatalf("re-seeded rooms survived second /disconnect: %+v ok=%v", e, ok)
+		t.Fatalf("re-seeded rooms survived second /part: %+v ok=%v", e, ok)
 	}
 }

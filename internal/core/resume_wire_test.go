@@ -54,7 +54,7 @@ func TestGuestResumeRestoresNameAndRoom(t *testing.T) {
 		t.Fatal("no name in resume frame")
 	}
 
-	c.send("/connect general")
+	c.send("/join general")
 	if out := c.expect(core.MsgJoined); out.Data["Room"] != "general" {
 		t.Fatalf("joined = %v", out.Data)
 	}
@@ -123,7 +123,7 @@ func TestAccountResumeRequiresLoginFirst(t *testing.T) {
 		t.Fatal("no reissued resume token after /login")
 	}
 
-	c.send("/connect general")
+	c.send("/join general")
 	if out := c.expect(core.MsgJoined); out.Data["Room"] != "general" {
 		t.Fatalf("joined = %v", out.Data)
 	}
@@ -158,7 +158,7 @@ func TestLogoutKillsResume(t *testing.T) {
 	h := newHarness(t)
 	c := h.dial(t)
 	guestTok, _ := c.firstResume()
-	c.send("/connect general")
+	c.send("/join general")
 	if out := c.expect(core.MsgJoined); out.Data["Room"] != "general" {
 		t.Fatalf("joined = %v", out.Data)
 	}
@@ -188,18 +188,18 @@ func TestLogoutKillsResume(t *testing.T) {
 	}
 }
 
-// TestDisconnectClearsLastRoom: connect -> /disconnect -> resume
+// TestDisconnectClearsLastRoom: connect -> /part -> resume
 // lands in the LOBBY (no MsgJoined), not the old room (item 14).
 func TestDisconnectClearsLastRoom(t *testing.T) {
 	h := newHarness(t)
 	c := h.dial(t)
 	tok, _ := c.firstResume()
 
-	c.send("/connect general")
+	c.send("/join general")
 	if out := c.expect(core.MsgJoined); out.Data["Room"] != "general" {
 		t.Fatalf("joined = %v", out.Data)
 	}
-	c.send("/disconnect")
+	c.send("/part")
 	// The join announce (broadcast, includes sender) arrives first;
 	// scan for the typed `left` frame (F1).
 	left := false
@@ -261,7 +261,7 @@ func TestRejectedTokenNotifiesAndFallsBack(t *testing.T) {
 	if info.Data["Version"] == "" {
 		t.Fatalf("expected version info, got %v", info.Data)
 	}
-	c.send("/connect general")
+	c.send("/join general")
 	if joined := c.expect(core.MsgJoined); joined.Data["Room"] != "general" {
 		t.Fatalf("guest could not join a room after rejection: %v", joined.Data)
 	}
@@ -299,16 +299,16 @@ func TestAbsentTokenStaysSilent(t *testing.T) {
 	}
 }
 
-// NOTE on the F4 wire coverage: the non-member /disconnect state
+// NOTE on the F4 wire coverage: the non-member /part state
 // (session believes it is in a room, hub membership gone — the
 // hub-side-reap orphan) is NOT reachable through the public lobby
-// API (/disconnect is a chat-table command; from the lobby it is
+// API (/part is a chat-table command; from the lobby it is
 // "Command not found"). It is covered in-package by
 // disconnect_orphan_test.go, which builds the orphan state directly
 // and asserts the outbound frames plus the registry.
 
 // TestMultiRoomResumeRestoresAllRooms: a session in two rooms whose
-// connection drops (refresh — no /disconnect) resumes into BOTH
+// connection drops (refresh — no /part) resumes into BOTH
 // rooms; joined frames arrive exactly once each in stored (join)
 // order, login/"resumed" fire once, and the session can act in the
 // restored rooms (task 065).
@@ -317,16 +317,16 @@ func TestMultiRoomResumeRestoresAllRooms(t *testing.T) {
 	c := h.dial(t)
 	tok, name := c.firstResume()
 
-	c.send("/connect alpha")
+	c.send("/join alpha")
 	if out := c.expect(core.MsgJoined); out.Data["Room"] != "alpha" {
 		t.Fatalf("joined alpha = %v", out.Data)
 	}
-	c.send("/connect beta")
+	c.send("/join beta")
 	if out := c.expect(core.MsgJoined); out.Data["Room"] != "beta" {
 		t.Fatalf("joined beta = %v", out.Data)
 	}
 
-	// Refresh: drop the connection WITHOUT /disconnect — server-side
+	// Refresh: drop the connection WITHOUT /part — server-side
 	// membership dissolves (onClose) but the stored room set keeps
 	// both rooms (the point of the interim-gap fix).
 	c.ws.Close()
@@ -389,11 +389,11 @@ func TestResumeRejoinFailureNotice(t *testing.T) {
 	c := h.dial(t)
 	tok, _ := c.firstResume()
 
-	c.send("/connect alpha")
+	c.send("/join alpha")
 	c.expect(core.MsgJoined)
-	c.send("/connect beta")
+	c.send("/join beta")
 	c.expect(core.MsgJoined)
-	// Corrupt one stored entry directly — /connect validates names,
+	// Corrupt one stored entry directly — /join validates names,
 	// so production never stores one; this simulates bad disk data.
 	h.srv.Store.Tokens.AddRoom(tok, "bad name!")
 

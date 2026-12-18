@@ -112,7 +112,7 @@ func TestResumeSurvivesRepeatedCycles(t *testing.T) {
 	first := expectWire(t, c, MsgResume)
 	name := first.Data["Name"]
 
-	sendLine(t, c, "/connect general")
+	sendLine(t, c, "/join general")
 	expectWire(t, c, MsgJoined)
 
 	// Two consecutive resume cycles using the token the previous
@@ -161,7 +161,7 @@ func TestResumeSurvivesRepeatedCycles(t *testing.T) {
 		}
 		if reissued.Type != MsgResume || reissued.Data["Token"] == "" ||
 			reissued.Data["Token"] == tok || reissued.Data["Token"] == connectMint.Data["Token"] {
-			t.Fatalf("cycle %d: no reissued token distinct from presented/connect-mint: %+v", cycle, reissued.Data)
+			t.Fatalf("cycle %d: no reissued token distinct from presented/join-mint: %+v", cycle, reissued.Data)
 		}
 		if n := liveTokenCount(srv, name); n != 1 {
 			t.Fatalf("cycle %d: %d live tokens for %s, want 1", cycle, n, name)

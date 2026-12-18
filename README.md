@@ -38,10 +38,10 @@ Architecture highlights:
 | `/login <name>` | lobby | log into a registered account (bcrypt, rate-limited) |
 | `/register <name>` | lobby | create an account (interactive prompts) |
 | `/logout` | lobby | return to guest identity (unbinds this device's resume token) |
-| `/connect <room>` | lobby | join a room |
+| `/join <room>` | lobby | join a room |
 | `/rooms` | lobby | list active rooms |
 | `/clear` | lobby | clear the message view |
-| `/disconnect` | room | leave the current room |
+| `/part` | room | leave the current room |
 | `/who` | room | list room members |
 
 Chat: any non-`/` line while in a room is broadcast to all members

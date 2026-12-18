@@ -25,7 +25,7 @@ func TestVersionCommandInLobbyAndRoom(t *testing.T) {
 	}
 
 	// Room: /version also works while connected.
-	c.send("/connect general")
+	c.send("/join general")
 	if out := c.expect(core.MsgJoined); out.Data["Room"] != "general" {
 		t.Fatalf("joined = %v", out.Data)
 	}

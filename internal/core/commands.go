@@ -216,12 +216,12 @@ var lobbyCommands map[string]command
 func init() {
 	chatCommands = map[string]command{
 		"help": {desc: "show available commands"},
-		"disconnect": {
+		"part": {
 			// Task 074: help quotes the flattened usage shape.
-			desc: "leave a room: /disconnect <room>",
+			desc: "leave a room: /part <room>",
 			handler: func(c *Ctx, args []string) {
 				if len(args) > 1 {
-					c.Session.SendError("Usage: /disconnect [<room>]")
+					c.Session.SendError("Usage: /part [<room>]")
 					return
 				}
 				rooms := c.Session.Rooms()
@@ -243,11 +243,11 @@ func init() {
 				default: // several rooms, no arg — usage lists them
 					// Task 074: sentence shape, flattened from
 					// "[<room>]" (owner-approved wording).
-					c.Session.SendError("Usage: /disconnect <room> (rooms: " + strings.Join(rooms, ", ") + ")")
+					c.Session.SendError("Usage: /part <room> (rooms: " + strings.Join(rooms, ", ") + ")")
 					return
 				}
 				// F4 (task 065): remove the resolved room from the
-				// token's stored set on EVERY /disconnect that
+				// token's stored set on EVERY /part that
 				// resolves one, member or not (hub-lag/orphan paths
 				// clear too — resume never resurrects a room the
 				// session tried to leave); the set empties only as
@@ -408,11 +408,11 @@ func init() {
 				c.Session.SendMessage("system", "You have logged out.")
 			},
 		},
-		"connect": {
-			desc: "join a room: /connect <room>",
+		"join": {
+			desc: "join a room: /join <room>",
 			handler: func(c *Ctx, args []string) {
 				if len(args) != 1 {
-					c.Session.SendInfo(map[string]string{"Usage": "/connect <room>"})
+					c.Session.SendInfo(map[string]string{"Usage": "/join <room>"})
 					return
 				}
 				room := args[0]
@@ -451,10 +451,10 @@ func init() {
 	}
 	lobbyCommands["help"] = command{desc: "show available commands", handler: helpCommand(lobbyCommands)}
 	lobbyCommands["version"] = versionCommand
-	// /connect is ADD under multi-membership (task 62): reachable
+	// /join is ADD under multi-membership (task 62): reachable
 	// from the chat table too, so a session can join another room
-	// without disconnecting first. Duplicate-join notice: task 64.
-	chatCommands["connect"] = lobbyCommands["connect"]
+	// without leaving first. Duplicate-join notice: task 64.
+	chatCommands["join"] = lobbyCommands["join"]
 }
 
 // versionCommand reports the build version. It lives in both command

@@ -71,13 +71,13 @@ func TestRoomCapEnforced(t *testing.T) {
 
 	ctx := NewCtx(sess, srv.Hub, srv.Store)
 	for i := 0; i < MaxRooms; i++ {
-		ctx.Dispatch(fmt.Sprintf("/connect room%d", i), "")
+		ctx.Dispatch(fmt.Sprintf("/join room%d", i), "")
 	}
 	if got := sess.RoomCount(); got != MaxRooms {
 		t.Fatalf("RoomCount after %d joins = %d, want %d", MaxRooms, got, MaxRooms)
 	}
 
-	ctx.Dispatch("/connect overflow", "")
+	ctx.Dispatch("/join overflow", "")
 	out := expectType(t, c, MsgError)
 	if !strings.Contains(out.Data["Text"], "at most 8 rooms") {
 		t.Fatalf("cap error = %q", out.Data["Text"])
@@ -90,7 +90,7 @@ func TestRoomCapEnforced(t *testing.T) {
 	}
 
 	// Duplicate-join at the cap is a notice, not a cap violation.
-	ctx.Dispatch("/connect room0", "")
+	ctx.Dispatch("/join room0", "")
 	out = expectType(t, c, MsgInfo)
 	if out.Data["Text"] != "You're already in room0." {
 		t.Fatalf("dup-join notice = %q", out.Data["Text"])
@@ -122,7 +122,7 @@ func TestDispatchRoomTagging(t *testing.T) {
 		t.Fatalf("lobby chat hint = %v", out.Data)
 	}
 
-	ctx.Dispatch("/connect alpha", "")
+	ctx.Dispatch("/join alpha", "")
 	expectType(t, c, MsgJoined)
 	// Single room + untagged: sole-room fallback (echo carries Room).
 	ctx.Dispatch("solo-hi", "")
@@ -130,7 +130,7 @@ func TestDispatchRoomTagging(t *testing.T) {
 		t.Fatalf("sole fallback echo = %v", out.Data)
 	}
 
-	ctx.Dispatch("/connect beta", "")
+	ctx.Dispatch("/join beta", "")
 	expectType(t, c, MsgJoined)
 	// Tagged chat targets the named joined room.
 	ctx.Dispatch("to-beta", "beta")
@@ -148,11 +148,11 @@ func TestDispatchRoomTagging(t *testing.T) {
 		t.Fatalf("multi untagged error = %q", out.Data["Text"])
 	}
 
-	// Arg-taking /disconnect leaves ONLY the named room.
-	ctx.Dispatch("/disconnect beta", "")
+	// Arg-taking /part leaves ONLY the named room.
+	ctx.Dispatch("/part beta", "")
 	expectType(t, c, MsgLeft)
 	if sess.RoomCount() != 1 || !sess.hasRoom("alpha") {
-		t.Fatalf("after /disconnect beta: rooms = %v, want [alpha]", sess.Rooms())
+		t.Fatalf("after /part beta: rooms = %v, want [alpha]", sess.Rooms())
 	}
 	// Sole room again: untagged fallback works.
 	ctx.Dispatch("solo-again", "")
@@ -248,5 +248,68 @@ func TestEndSentence(t *testing.T) {
 		if got := endSentence(tc.in); got != tc.want {
 			t.Errorf("endSentence(%q) = %q, want %q", tc.in, got, tc.want)
 		}
+	}
+}
+
+// TestJoinPartRename pins task 076's verb rename: /join and /part are
+// the only spellings; /connect//disconnect fall through to the normal
+// unknown-command error (no alias table); the renamed dup-join notice
+// and the F4 zero-room strings carry their expected copy. Dispatch
+// behavior is unchanged — /part stays chat-table only, so a 0-room
+// session sees it via the lobby's "Command not found".
+func TestJoinPartRename(t *testing.T) {
+	srv, url, sessCh := orphanServer(t, func(sess *Session, store *UserStore) {})
+	c, err := ws.ClientDial(url, 3*time.Second)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer c.Close()
+	sess := <-sessCh
+	defer sess.Close(1000)
+
+	ctx := NewCtx(sess, srv.Hub, srv.Store)
+
+	// Old verbs are unrecognized — normal unknown-command error.
+	ctx.Dispatch("/connect general", "")
+	out := expectType(t, c, MsgError)
+	if out.Data["Text"] != "Command not found: connect" {
+		t.Fatalf("/connect error = %q", out.Data["Text"])
+	}
+	ctx.Dispatch("/disconnect", "")
+	out = expectType(t, c, MsgError)
+	if out.Data["Text"] != "Command not found: disconnect" {
+		t.Fatalf("/disconnect error = %q", out.Data["Text"])
+	}
+
+	// Renamed dup-join: /join on a held room is the Info notice, not
+	// an error and not a second joined frame.
+	ctx.Dispatch("/join general", "")
+	expectType(t, c, MsgJoined)
+	ctx.Dispatch("/join general", "")
+	out = expectType(t, c, MsgInfo)
+	if out.Data["Text"] != "You're already in general." {
+		t.Fatalf("dup-join notice = %q", out.Data["Text"])
+	}
+
+	// F4 zero-room, public path: leave the last room, then /part from
+	// the lobby is the unknown-command error (no lobby /part).
+	ctx.Dispatch("/part", "")
+	expectType(t, c, MsgLeft)
+	if got := sess.RoomCount(); got != 0 {
+		t.Fatalf("RoomCount after /part = %d, want 0", got)
+	}
+	ctx.Dispatch("/part", "")
+	out = expectType(t, c, MsgError)
+	if out.Data["Text"] != "Command not found: part" {
+		t.Fatalf("0-room /part error = %q", out.Data["Text"])
+	}
+
+	// F4 zero-room branch string itself (chat table, empty set) —
+	// in-package direct call; Dispatch routes 0-room lines to the
+	// lobby table, so this branch is unreachable through the wire.
+	chatCommands["part"].handler(ctx, nil)
+	out = expectType(t, c, MsgError)
+	if out.Data["Text"] != "Not connected to a room." {
+		t.Fatalf("0-room F4 error = %q", out.Data["Text"])
 	}
 }
