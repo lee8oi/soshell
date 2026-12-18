@@ -864,10 +864,16 @@
 			retryMs = 1000; // backoff resets on a successful connect
 			attempt = 0;
 			wasOpen = true;
+			// Task 077: capture the never-connected latch BEFORE it
+			// clears — line 2 is first-load-only (per page lifetime).
+			var firstLoad = !everConnected;
 			everConnected = true; // never-connected latch clears for good
 			firstFailShown = false;
 			setConnStatus(""); // clear any leftover retry status
-			appendLine("msg system", "Connected.", "status");
+			appendLine("msg system", "Connected to Soshell.", "status");
+			if (firstLoad) {
+				appendLine("msg system", "Type /help for available commands.", "status");
+			}
 			input.focus();
 			logWsEvent("open");
 			watchdogArm();
