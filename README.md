@@ -42,10 +42,11 @@ Architecture highlights:
 | `/register <name>` | lobby | create an account (interactive prompts) |
 | `/logout` | lobby | return to guest identity (unbinds this device's resume token) |
 | `/join <room>` | anywhere | join a room — works from the lobby *and* from a room; a session can join a second room without leaving the first |
-| `/rooms` | lobby | list active rooms |
+| `/rooms` | lobby | list active rooms as sorted `name (n)` counts (e.g. `dev (3), ops (1)`); empty → "No active rooms." |
 | `/clear` | lobby | clear the message view |
 | `/part [<room>]` | room | leave a room; bare `/part` leaves your only room — several rooms joined and no arg prints a usage listing them |
 | `/who [<room>]` | room | list room members; bare `/who` lists the room of the active tab |
+| `/topic [<text>]` | room | show or set the room topic — bare shows "No topic set." when absent; single line, ≤160 characters, any member may set; the sole word `clear` clears (a topic that is exactly "clear" is unreachable); in-memory, room-lifetime — joining a room with a topic shows "Topic: <text>" after the ack |
 
 Chat: any non-`/` line while in a room is broadcast to all members
 (sender included), rendered as `[name] text`. The line needs a
@@ -53,9 +54,26 @@ target room: the active tab supplies it, but a session in several
 rooms sending an untagged line gets an error ("chat needs a target
 room"), not a broadcast. In the lobby it draws a hint instead.
 
+Chat lines run against an abuse floor: a line over 1,000 Unicode
+code points is rejected whole, never truncated ("Message too long
+(max 1,000 characters)."), and a per-session, per-IP token bucket
+(burst 5, refill 1 per 2 s) drops over-limit lines with a single
+"You're sending messages too quickly. Slow down." per episode — the
+next accepted line resumes normal flow.
+
 The tab bar holds a Status tab plus one tab per joined room, with
 unread-count badges capped at `99+`; every new connection greets
 with "Connected to Soshell."
+
+An `@name` token matching a room member (case-insensitive,
+word-boundary checked; never your own name) highlights the line for
+the mentioned member, and the room tab's accessible name gains
+", mention". `document.title` reads "(N) soshell" while unread
+exists and returns to "soshell" when cleared. An opt-in "enable
+notifications" button appears when the Notification API exists and
+permission is undecided; it prompts only on that click, fires only
+while the page is hidden, and coalesces to one live notification —
+denial falls back silently to title and badge.
 
 Passwords must be 8–72 bytes. Failed logins are throttled per
 account and per IP (5 strikes, escalating 30s → 15m blocks).
