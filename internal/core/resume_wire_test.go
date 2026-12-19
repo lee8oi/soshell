@@ -252,6 +252,12 @@ func TestRejectedTokenNotifiesAndFallsBack(t *testing.T) {
 	if !strings.Contains(out.Data["Text"], "could not be restored") || !strings.Contains(out.Data["Text"], "guest") {
 		t.Fatalf("rejection notice = %v", out.Data)
 	}
+	// Task 090: opposite stakes on the same channel — the genuine
+	// identity-losing failure stays DEFAULT alert (Sev absent), the
+	// discriminator the design verified against the rejoin notice.
+	if sev, stamped := out.Data["Sev"]; stamped {
+		t.Fatalf("restore-failure error carries Sev=%q — must stay default alert (absent)", sev)
+	}
 
 	// And the session still works as a fresh guest: no login/joined
 	// arrive; /version's info reply is the next meaningful frame and
@@ -406,6 +412,7 @@ func TestResumeRejoinFailureNotice(t *testing.T) {
 
 	var joined []string
 	var notices []string
+	var sevs []string
 loop:
 	for {
 		out := c2.recv()
@@ -414,6 +421,7 @@ loop:
 			joined = append(joined, out.Data["Room"])
 		case core.MsgError:
 			notices = append(notices, out.Data["Text"])
+			sevs = append(sevs, out.Data["Sev"])
 		case core.MsgResume: // reissue — last frame per wire order
 			break loop
 		}
@@ -426,5 +434,10 @@ loop:
 	// terminal "."; "!." would fail this equality).
 	if len(notices) != 1 || notices[0] != "Could not rejoin bad name!" {
 		t.Fatalf("notices = %v, want exactly one %q", notices, "Could not rejoin bad name!")
+	}
+	// Task 090: the rejoin loop is the Sev:"notice" conversion —
+	// text unchanged, severity stamped (frame-classification §3).
+	if len(sevs) != 1 || sevs[0] != "notice" {
+		t.Fatalf("rejoin notice Sev = %v, want exactly one %q", sevs, "notice")
 	}
 }

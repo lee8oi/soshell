@@ -224,12 +224,38 @@ func (s *Session) SendMessage(kind, text string) bool {
 		"Kind": kind, "Text": text}})
 }
 
+// Error-frame severity vocabulary (design/frame-classification §2;
+// owner-approved 19 Dec). Data["Sev"] rides ERROR frames only —
+// everything else derives its alert profile from the frame type in
+// the client policy table (091):
+//
+//	"alert"   — FAILURE of user intent/connection. The DEFAULT when
+//	            the key is ABSENT: SendError stamps nothing, so every
+//	            pre-existing emission stays alert byte-identically.
+//	"notice"  — a handled, expected outcome the user is informed
+//	            about, not warned (sevNotice below).
+//	"caution" — RESERVED SLOT ONLY: documented, unassigned, emitted
+//	            by nothing. Exists so a later re-tier is a one-word
+//	            change, not a redesign (owner ruling 19 Dec).
+const sevNotice = "notice"
+
 func (s *Session) SendStatus(text string) bool {
 	return s.sendEnqueue(Outbound{Type: MsgStatus, Data: map[string]string{"Text": text}})
 }
 
+// SendError sends an alert-severity error (Sev absent = alert
+// default; see the vocabulary above).
 func (s *Session) SendError(text string) bool {
 	return s.sendEnqueue(Outbound{Type: MsgError, Data: map[string]string{"Text": text}})
+}
+
+// SendNotice sends a notice-severity error: handled, expected
+// outcome, informed not warned. The one conversion in this model is
+// the resume rejoin-failure loop; nothing else may stamp Sev without
+// a ruling (abuse-floor "Slow down." stays alert — owner 19 Dec).
+func (s *Session) SendNotice(text string) bool {
+	return s.sendEnqueue(Outbound{Type: MsgError, Data: map[string]string{
+		"Text": text, "Sev": sevNotice}})
 }
 
 func (s *Session) SendInfo(lines map[string]string) bool {
@@ -750,7 +776,10 @@ func (srv *Server) handleResume(sess *Session, token string) {
 		// Task 074: punctuation absorption — registry names are
 		// NOT ValidRoom-checked, so "bad name!" must not compose
 		// to "!." (endSentence lives in commands.go).
-		sess.SendError(endSentence("Could not rejoin " + room))
+		// Sev notice (090): a handled per-room restore outcome the
+		// user is informed about, not warned — the verdict set
+		// (joined acks / eviction / reissue) already landed.
+		sess.SendNotice(endSentence("Could not rejoin " + room))
 	}
 	if reissue != nil {
 		sess.sendEnqueue(*reissue)
