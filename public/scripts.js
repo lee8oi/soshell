@@ -724,9 +724,15 @@
 				}
 				return;
 			}
-			// System lines -> Status (Q1: system traffic own tab).
+			// System lines -> Status (Q1: system traffic own tab),
+			// except room-scoped system lines (FG-D topic lines),
+			// which ride the room tab — resolveTarget falls back to
+			// Status when the tab is gone. No pre-existing frame
+			// carries Room in this branch (byte-identical for all
+			// old system traffic).
 			var text = data.Text || "";
-			appendLine("msg" + (data.Kind === "system" ? " system" : ""), text, "status");
+			appendLine("msg" + (data.Kind === "system" ? " system" : ""),
+				text, data.Room ? "room:" + data.Room : "status");
 		},
 		status: function (data) { setIdentity(data.Text); },
 		pong: function () {

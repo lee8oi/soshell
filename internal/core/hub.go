@@ -13,6 +13,11 @@ import (
 type Hub struct {
 	mu    sync.Mutex
 	rooms map[string]map[*Session]struct{}
+	// topics maps room name -> topic text (FG-D). Entries live
+	// exactly as long as the room: created only for existing rooms,
+	// deleted with the room in Leave — room-lifetime, in-memory,
+	// no persistence. Guarded by mu.
+	topics map[string]string
 }
 
 // MaxRooms caps how many rooms one session may belong to at once
@@ -23,7 +28,10 @@ const MaxRooms = 8
 
 // NewHub returns an empty hub.
 func NewHub() *Hub {
-	return &Hub{rooms: map[string]map[*Session]struct{}{}}
+	return &Hub{
+		rooms:  map[string]map[*Session]struct{}{},
+		topics: map[string]string{},
+	}
 }
 
 // Join adds sess to room (per-room idempotent — membership is a set).
@@ -65,6 +73,7 @@ func (h *Hub) Leave(room string, sess *Session) (wasMember bool) {
 	sess.removeRoom(room)
 	if len(set) == 0 {
 		delete(h.rooms, room)
+		delete(h.topics, room) // FG-D: topic dies with the empty room
 	}
 	return true
 }
@@ -130,6 +139,30 @@ func (h *Hub) RoomCount(room string) int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return len(h.rooms[room])
+}
+
+// SetTopic sets room's topic (empty text clears it). It refuses
+// rooms that do not exist, so no orphan topic entry can outlive the
+// room GC. Returns false when the room is unknown.
+func (h *Hub) SetTopic(room, text string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, ok := h.rooms[room]; !ok {
+		return false
+	}
+	if text == "" {
+		delete(h.topics, room)
+	} else {
+		h.topics[room] = text
+	}
+	return true
+}
+
+// Topic returns room's topic ("" when unset).
+func (h *Hub) Topic(room string) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.topics[room]
 }
 
 // Rooms lists room names with non-zero membership.

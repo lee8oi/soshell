@@ -42,6 +42,12 @@ func init() {
 			c.Hub.Join(room, c.Session)
 			c.Store.Tokens.AddRoom(c.Session.resumeTokenOf(), room)
 			c.Session.sendEnqueue(Outbound{Type: MsgJoined, Data: map[string]string{"Room": room}})
+			// FG-D: a set topic greets the joiner right after the
+			// ack (no topic -> nothing on join).
+			if t := c.Hub.Topic(room); t != "" {
+				c.Session.sendEnqueue(Outbound{Type: MsgMessage, Data: map[string]string{
+					"Kind": "system", "Room": room, "Text": "Topic: " + t}})
+			}
 			c.Hub.BroadcastTyped(room, Outbound{Type: MsgUserJoin, Data: map[string]string{
 				"Room": room, "User": c.Session.Name()}}, nil)
 		},

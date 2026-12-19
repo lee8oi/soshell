@@ -14,6 +14,7 @@ func TestCommandRegistryMembership(t *testing.T) {
 		"help":    "show available commands",
 		"join":    "join a room: /join <room>",
 		"part":    "leave a room: /part <room>",
+		"topic":   "show or set the room topic: /topic [<text>]",
 		"version": "show the soshell version",
 		"who":     "list who is in a room: /who <room>",
 	}
