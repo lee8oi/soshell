@@ -404,7 +404,8 @@
 		var want = settled && roomTabCount() === 0;
 		if (want) {
 			if (node) { return; } // already on screen — never stack
-			var div = appendLine("msg system", EMPTY_HINT, "status");
+			var div = appendLine("msg system", EMPTY_HINT, "status",
+				null, "system-info");
 			if (div) { div.setAttribute("data-empty-hint", ""); }
 		} else if (node) {
 			node.parentNode.removeChild(node);
@@ -652,6 +653,67 @@
 	// Optional author (server From)
 	// renders as the accent segment (§11); every line carries a
 	// client-side arrival stamp (Q2 — local clock, right gutter).
+	// ===== Frame-classification alert policy (091; design
+	// frame-classification §2/§4/§5; owner rulings 19 Dec) =====
+	// ONE declarative table: class in → per-surface decision out.
+	// Consumed at the apply points: appendLine (bump + aria), the
+	// error handler (dot), the message handler (notify). The table
+	// governs ALERTING ONLY — never tab lifecycle (073 eviction /
+	// resume-pending stay in the error handler) and never
+	// surface-local visibility (the dot's Status-inactive gate and
+	// the badge's background-room gate stay inside their surfaces).
+	// Columns:
+	//   dot     — may light the Status dot (error:alert only today)
+	//   bump    — counts as unread on a background room tab
+	//   notify  — "none" | "mention" (mention is the only
+	//             notification class; maybeNotify keeps its own
+	//             hidden/granted gates)
+	//   aria    — SR politeness on the ACTIVE panel; INACTIVE
+	//             panels stay "off" via F16 (activateTab) —
+	//             background attention is dot/badge, never a
+	//             background SR announcement.
+	// Severity split: error frames carry Sev from 090 — absent /
+	// "alert" / any unknown value (incl. reserved "caution",
+	// emitted by nothing) → error:alert (090's default); "notice"
+	// → error:notice. A new emitting feature (channel-ops kicks,
+	// e.g.) registers a class here instead of re-deriving
+	// predicates — the drift-prevention win (sizing honesty: this
+	// consolidates 068/FG-C/073's private logic; it is not a line
+	// reduction).
+	var ALERT_POLICY = {
+		"chat":          { dot: false, bump: true,  notify: "mention", aria: "polite" },
+		"presence":      { dot: false, bump: false, notify: "none",    aria: "polite" },
+		"system-info":   { dot: false, bump: false, notify: "none",    aria: "polite" },
+		"control":       { dot: false, bump: false, notify: "none",    aria: "polite" }, // never rendered as traffic
+		"error:alert":   { dot: true,  bump: false, notify: "none",    aria: "assertive" },
+		"error:notice":  { dot: false, bump: false, notify: "none",    aria: "polite" }
+	};
+
+	// errorPolicyKey maps an error frame's Sev (090 wire) to its
+	// class key; anything but the stamped "notice" is alert — the
+	// absent-key default holds for old servers and unknown values.
+	function errorPolicyKey(data) {
+		return data.Sev === "notice" ? "error:notice" : "error:alert";
+	}
+
+	// armAssertive flips the ACTIVE log to assertive before an
+	// alert-error insertion (so the mutation is announced at the
+	// interrupting politeness), then reverts to F16's polite.
+	// MutationObserver callbacks are microtasks — they observe the
+	// flip + insertion BEFORE this timer runs — so only this one
+	// line interrupts and the region returns to polite: no SR-spam
+	// path. Inactive logs are never touched here (F16's "off").
+	function armAssertive(tab) {
+		var log = tab.log;
+		if (log.getAttribute("aria-live") === "assertive") { return; }
+		log.setAttribute("aria-live", "assertive");
+		setTimeout(function () {
+			if (log.getAttribute("aria-live") === "assertive") {
+				log.setAttribute("aria-live", "polite");
+			}
+		}, 0);
+	}
+
 	// Unread is CHAT-ONLY (task 068): only chat lines landing on a
 	// background ROOM tab bump the badge — presence/announcements,
 	// info, errors and prompts bump nothing; active-tab lines
@@ -659,10 +721,15 @@
 	// never yanked; the pill surfaces instead.
 	// Routing targets: "status" | "active" | "room:<name>" — room
 	// lines route by the frame's Room tag (task 63).
+	// kind: the ALERT_POLICY class key (091) — the apply-point for
+	// the bump and aria columns; unknown/absent falls back to
+	// system-info (no bump, polite), byte-equivalent to a missing
+	// unread argument.
 	// mention (FG-C): truthy when the caller judged this line a
 	// mention for THIS recipient — rides the background-unread bump.
-	function appendLine(cls, text, target, author, unread, mention) {
+	function appendLine(cls, text, target, author, kind, mention) {
 		if (typeof text !== "string" || text === "") { return; }
+		var pol = ALERT_POLICY[kind] || ALERT_POLICY["system-info"];
 		var tab = resolveTarget(target);
 		var div = document.createElement("div");
 		div.className = cls;
@@ -694,11 +761,18 @@
 		}
 		// §10: pin check BEFORE the append (new line grows the gap).
 		var pinnedBefore = tab.id === activeTabId && isPinned(tab.log);
+		// Aria rider (091, owner 19 Dec): the ACTIVE panel speaks
+		// the class's politeness — assertive armed BEFORE the
+		// insertion so the mutation announces at that value;
+		// inactive panels stay F16 "off" (untouched here).
+		if (tab.id === activeTabId && pol.aria === "assertive") {
+			armAssertive(tab);
+		}
 		tab.log.appendChild(div);
 		if (tab.id === activeTabId) {
 			if (pinnedBefore) { scrollToBottom(tab.log); }
 			updateJumpPill();
-		} else if (unread && tab.kind === "room") {
+		} else if (pol.bump && tab.kind === "room") {
 			bumpUnread(tab.id, mention);
 		}
 		return div; // task 071: callers may need to mark their line
@@ -731,17 +805,24 @@
 				// Room chat routes by the frame's Room tag (task 63);
 				// author passed separately for the §11 accent segment.
 				// A Room-less legacy frame falls back to Status — the
-				// currentRoom "room" keyword is retired. Chat is the
-				// only unread-badge trigger (task 068).
+				// currentRoom "room" keyword is retired. Unread is no
+				// longer a literal: the chat class's bump column
+				// decides it (091 policy table).
+				var pol = ALERT_POLICY["chat"];
 				var line = appendLine("msg", data.Text || "",
 					data.Room ? "room:" + data.Room : "status",
-					data.From, true, mentioned);
+					data.From, "chat", mentioned);
 				if (mentioned && line) {
 					// Highlight in the message itself (designer
 					// rec): visual twin of the tab's "mention"
 					// accessible name — never the only channel.
 					line.classList.add("mention");
-					maybeNotify(data.Room, data.From, data.Text || "");
+					// Notification: mention is the model's only
+					// notify class — the gate stays mention-
+					// specific (091 policy column + 085 gates).
+					if (pol.notify === "mention") {
+						maybeNotify(data.Room, data.From, data.Text || "");
+					}
 				}
 				return;
 			}
@@ -753,7 +834,8 @@
 			// old system traffic).
 			var text = data.Text || "";
 			appendLine("msg" + (data.Kind === "system" ? " system" : ""),
-				text, data.Room ? "room:" + data.Room : "status");
+				text, data.Room ? "room:" + data.Room : "status",
+				null, "system-info");
 		},
 		status: function (data) { setIdentity(data.Text); },
 		pong: function () {
@@ -764,7 +846,8 @@
 		},
 		prompt: function (data) {
 			// Direct prompt: interactive, lands where the user is.
-			appendLine("msg prompt", data.Text, "active");
+			appendLine("msg prompt", data.Text, "active",
+				null, "system-info");
 			setInputMask(data.Kind === "secure");
 		},
 		info: function (data) {
@@ -775,15 +858,26 @@
 			var target = data.Room ? "room:" + data.Room : "status";
 			Object.keys(data).forEach(function (k) {
 				if (k === "Room") { return; }
-				appendLine("msg info", k === "Text" ? data[k] : k + ": " + data[k], target);
+				appendLine("msg info", k === "Text" ? data[k] : k + ": " + data[k],
+					target, null, "system-info");
 			});
 		},
 		error: function (data) {
-			appendLine("msg error", data.Text, "status");
-			// Error-while-away (task 068): light the Status dot only
-			// when Status is not the visible tab — a visible error
-			// needs no marker. Info/notice frames never reach here.
-			if (activeTabId !== "status") { lightStatusDot(); }
+			// Class + severity (091/090): "notice" = handled,
+			// expected outcome — neutral info look, NO dot, polite;
+			// absent/unknown Sev = alert = byte-identical to
+			// pre-090 behaviour (red line + dot when Status is
+			// inactive + assertive on the active panel).
+			var ekey = errorPolicyKey(data);
+			var pol = ALERT_POLICY[ekey];
+			// Visual demotion (owner 19 Dec): notice lines render
+			// with the info look, not red msg error; copy unchanged.
+			appendLine(ekey === "error:notice" ? "msg info" : "msg error",
+				data.Text, "status", null, ekey);
+			// Dot: the table's decision AND the surface-local gate
+			// (Status must not be visible) — the gate stays here,
+			// not in the table (091 §4 residual).
+			if (pol.dot && activeTabId !== "status") { lightStatusDot(); }
 			// Exact resume-rejection match. The string is shared by
 			// the token-clear and the eviction below; it is the ONLY
 			// error-path tab-removal trigger (task 073 rail) and
@@ -839,7 +933,8 @@
 			setToken(""); // /logout unbinds this device
 		},
 		joined: function (data) {
-			appendLine("msg system", "Connected to " + data.Room + ".", "status");
+			appendLine("msg system", "Connected to " + data.Room + ".",
+				"status", null, "presence");
 			// Live room tab: created on join, activated for the user.
 			ensureRoomTab(data.Room);
 			currentRoom = data.Room;
@@ -856,7 +951,8 @@
 		left: function (data) {
 			// Leaver-only delivery (072): every left this client
 			// sees IS its own — render the line and drop the tab.
-			appendLine("msg system", "Left " + data.Room + ".", "status");
+			appendLine("msg system", "Left " + data.Room + ".",
+				"status", null, "presence");
 			handleRoomLeft(data.Room);
 		},
 		focus: function (data) {
@@ -866,14 +962,16 @@
 			// Per-room render when the frame's Room tab is live;
 			// Status fallback otherwise (task 63).
 			appendLine("msg system", data.User + " connected.",
-				data.Room ? "room:" + data.Room : "status");
+				data.Room ? "room:" + data.Room : "status",
+				null, "presence");
 		},
 		userleave: function (data) {
 			// Another member's departure (067 clause): userleave
 			// renders in the room tab and NEVER touches tab
 			// lifecycle — only the receiver's own left removes a tab.
 			appendLine("msg system", data.User + " disconnected.",
-				data.Room ? "room:" + data.Room : "status");
+				data.Room ? "room:" + data.Room : "status",
+				null, "presence");
 		},
 		resume: function (data) {
 			resumePending = false;
@@ -1014,9 +1112,11 @@
 			everConnected = true; // never-connected latch clears for good
 			firstFailShown = false;
 			setConnStatus(""); // clear any leftover retry status
-			appendLine("msg system", "Connected to Soshell.", "status");
+			appendLine("msg system", "Connected to Soshell.", "status",
+				null, "system-info");
 			if (firstLoad) {
-				appendLine("msg system", "Type /help for available commands.", "status");
+				appendLine("msg system", "Type /help for available commands.",
+					"status", null, "system-info");
 			}
 			input.focus();
 			logWsEvent("open");
@@ -1043,7 +1143,8 @@
 			try {
 				obj = JSON.parse(event.data);
 			} catch (e) {
-				appendLine("msg raw", String(event.data), "status");
+				appendLine("msg raw", String(event.data), "status",
+					null, "system-info");
 				return;
 			}
 			if (obj && obj.Type && handlers[obj.Type]) {
@@ -1059,11 +1160,13 @@
 				// One chat line per outage episode: this close ended an
 				// established connection. Failed dials and later retries
 				// stay out of the chat log — status-only below.
-				appendLine("msg system", "Connection lost. Retrying...", "status");
+				appendLine("msg system", "Connection lost. Retrying...",
+					"status", null, "system-info");
 			} else if (!everConnected && !firstFailShown) {
 				// Never-connected tab: one distinct notice on the first
 				// failure, then silence in chat for further attempts.
-				appendLine("msg system", "Cannot reach server. Retrying...", "status");
+				appendLine("msg system", "Cannot reach server. Retrying...",
+					"status", null, "system-info");
 				firstFailShown = true;
 			}
 			attempt++;
