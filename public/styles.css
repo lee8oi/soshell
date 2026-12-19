@@ -347,6 +347,28 @@ html {
 .tab-panel[hidden] {
 	display: none; /* inactive panels keep DOM + scroll position */
 }
+/* Panel-level Leave control (task 089 — 070 flag b remedy): sits at
+   the panel's top-right, chrome mirrors #sendBtn (same tokens, so
+   the axe text-contrast floor and the audited ring numbers carry
+   over). No transitions — hover is an instant token swap, so
+   reduced-motion is respected by construction (guard list below
+   still names it for future rules). */
+.leave-btn {
+	align-self: flex-end;
+	margin: var(--space-2) var(--space-2) 0 0;
+	color: var(--fg-1);
+	background: var(--bg-2);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-control);
+	padding: var(--space-1) var(--space-3);
+	font-family: var(--font-sans);
+	font-size: var(--fs-meta);
+	line-height: var(--lh-chrome);
+	cursor: pointer;
+}
+.leave-btn:hover {
+	background: var(--bg-3);
+}
 /* §10 jump-to-latest pill (item 55; first --shadow-pill consumer —
    value eyeballed live per item 49's flag). */
 .jump-pill {
@@ -501,7 +523,8 @@ html {
 #msg-txt:focus-visible,
 #sendBtn:focus-visible,
 .jump-pill:focus-visible,
-#secure-cue:focus-visible {
+#secure-cue:focus-visible,
+.leave-btn:focus-visible {
 	outline: 2px solid var(--accent);
 	outline-offset: 2px;
 }
@@ -515,7 +538,8 @@ html {
 	.dot,
 	.tab,
 	.chip,
-	.secure-cue {
+	.secure-cue,
+	.leave-btn {
 		transition: none !important;
 		animation: none !important;
 	}

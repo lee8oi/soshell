@@ -174,6 +174,25 @@
 		panel.setAttribute("aria-labelledby", "tab-" + id);
 		panel.tabIndex = 0;
 		panel.hidden = true;
+		// Panel-level Leave control (task 089 — 070 flag b remedy):
+		// a focusable named control INSIDE the tablist cannot pass
+		// the axe floor (5 variants, log 17 Dec 070), so the named
+		// control lives in the panel instead — outside
+		// nav[role=tablist] by construction. Hidden with its panel
+		// (inactive/lobby views are display:none — no stray control,
+		// no resolved-room-less send possible). Accessible name
+		// carries the room as visible text. Same wire path as the ×
+		// and Delete (070's extracted sendLine, /part per the 076
+		// rename); the leaver-only `left` frame drives the ONE shared
+		// close machinery — tab removal, focus handoff, "Left" line.
+		var leave = document.createElement("button");
+		leave.type = "button";
+		leave.className = "leave-btn";
+		leave.textContent = "Leave " + room;
+		leave.addEventListener("click", function () {
+			sendLine("/part " + room);
+		});
+		panel.appendChild(leave);
 		var log = document.createElement("div");
 		log.className = "msg-log";
 		// aria-live is owned by activateTab (§11: active panel only).
@@ -199,12 +218,14 @@
 		var t = tabs[id];
 		if (!t) { return; }
 		// ARIA tabs deletion (task 070): if focus sits inside the
-		// dying tab (its × just fired or Delete was pressed there),
-		// hand it to the tab that becomes/stays active — Status
-		// after an active-tab close, the untouched active tab
+		// dying tab (its × just fired or Delete was pressed there)
+		// or inside its panel (the panel-level Leave button, task
+		// 089), hand it to the tab that becomes/stays active —
+		// Status after an active-tab close, the untouched active tab
 		// after a background close.
 		var hadFocus = !!(document.activeElement &&
-			t.btn.contains(document.activeElement));
+			(t.btn.contains(document.activeElement) ||
+				t.panel.contains(document.activeElement)));
 		if (t.btn.parentNode) { t.btn.parentNode.removeChild(t.btn); }
 		if (t.panel.parentNode) { t.panel.parentNode.removeChild(t.panel); }
 		delete tabs[id];
