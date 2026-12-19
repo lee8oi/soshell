@@ -11,9 +11,11 @@ import "testing"
 // intentionally not pinned).
 func TestCommandRegistryMembership(t *testing.T) {
 	wantChat := map[string]string{
+		"ban":     "ban a member; bare lists bans: /ban [<name>]",
 		"deop":    "revoke op status: /deop <name>",
 		"help":    "show available commands",
 		"join":    "join a room: /join <room>",
+		"kick":    "remove a member: /kick <name>",
 		"nick":    "change your display name: /nick <name>",
 		"op":      "grant op status: /op <name>",
 		"part":    "leave a room: /part <room>",
@@ -22,10 +24,12 @@ func TestCommandRegistryMembership(t *testing.T) {
 		"who":     "list who is in a room: /who <room>",
 	}
 	wantLobby := map[string]string{
+		"ban":      "ban a member; bare lists bans: /ban [<name>]",
 		"clear":    "clear the message view",
 		"deop":     "revoke op status: /deop <name>",
 		"help":     "show available commands",
 		"join":     "join a room: /join <room>",
+		"kick":     "remove a member: /kick <name>",
 		"login":    "log into a registered account: /login <name>",
 		"logout":   "log out of the account",
 		"nick":     "change your display name: /nick <name>",

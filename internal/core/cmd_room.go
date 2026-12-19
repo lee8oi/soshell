@@ -39,6 +39,16 @@ func init() {
 				c.Session.SendError("You may join at most " + strconv.Itoa(MaxRooms) + " rooms.")
 				return
 			}
+			// Ban check (094): account-name + IP against the
+			// durable set, regardless of the name presented (the
+			// IP is what closes rename evasion). Refusal is an
+			// alert — Sev absent, default: joining is user intent
+			// and the refusal is its failure. Hub.Join itself
+			// stays total (resume relies on that).
+			if isBanned(c, room) {
+				c.Session.SendError("You are banned from " + room + ".")
+				return
+			}
 			existing := c.Hub.Join(room, c.Session)
 			// Founder-on-create (task 092): the FIRST authenticated
 			// creator of a brand-new room becomes its founder.

@@ -48,7 +48,7 @@ const (
 	MsgLogin     = "login"     // Data: {"Name": ...}
 	MsgLogout    = "logout"    // Data: {"Name": ...}
 	MsgJoined    = "joined"    // Data: {"Room": ...}
-	MsgLeft      = "left"      // Data: {"Room": ...}
+	MsgLeft      = "left"      // Data: {"Room": ..., "Reason"?: ...} — Reason optional (094 kick/ban)
 	MsgUserJoin  = "userjoin"  // Data: {"Room": ..., "User": ...}
 	MsgUserLeave = "userleave" // Data: {"Room": ..., "User": ...}
 	MsgResume    = "resume"    // Data: {"Token": ..., "Name": ...} — session-resume handshake
@@ -93,6 +93,14 @@ type Session struct {
 	// reader goroutine (resume handshake) and command handlers
 	// (login/logout).
 	user *User
+
+	// remoteIP is the client address captured once at upgrade via
+	// the abuse floor's extraction path (remoteIP(r, TrustProxy),
+	// task 084) — /ban records it and the /join ban check reads it
+	// (094). Written before the session's goroutines start (and
+	// before any Hub membership that cross-session readers order
+	// through); never mutated after — no lock needed.
+	remoteIP string
 
 	// mu guards the fields below. Lock order: Hub.mu -> Session.mu
 	// (Hub.Join/Leave hold Hub.mu while mutating the room list) —
@@ -346,6 +354,12 @@ func (s *Session) LoginName() string {
 	return s.user.login
 }
 
+// RemoteIP returns the client address captured at upgrade ("" when
+// the session was built outside ServeWS — test harnesses).
+func (s *Session) RemoteIP() string {
+	return s.remoteIP
+}
+
 // setUser replaces the session identity (login/logout/resume).
 func (s *Session) setUser(u *User) {
 	s.mu.Lock()
@@ -544,7 +558,9 @@ func (srv *Server) ServeWS(w http.ResponseWriter, r *http.Request) {
 
 	sess := NewSession(conn, NewGuest())
 	ctx := NewCtx(sess, srv.Hub, srv.Store)
-	ctx.RemoteIP = remoteIP(r, srv.TrustProxy)
+	ip := remoteIP(r, srv.TrustProxy)
+	sess.remoteIP = ip // 094: ban record + join check read the session's copy
+	ctx.RemoteIP = ip
 	ctx.LoginLimiter = srv.loginLimiter()
 	ctx.ChatLimiter = srv.chatLimiter()
 	ctx.GlobalAdmins = srv.GlobalAdmins

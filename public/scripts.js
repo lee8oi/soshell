@@ -951,7 +951,15 @@
 		left: function (data) {
 			// Leaver-only delivery (072): every left this client
 			// sees IS its own — render the line and drop the tab.
-			appendLine("msg system", "Left " + data.Room + ".",
+			// 094: optional Reason (kick/ban) renders the removal
+			// copy; absent is byte-identical "Left <room>." (a
+			// stale cached client simply ignores the key — tab
+			// removal below is the load-bearing behaviour). Both
+			// variants ride the presence class: no dot, no bump.
+			appendLine("msg system",
+				data.Reason
+					? "Removed from " + data.Room + " (" + data.Reason + ")."
+					: "Left " + data.Room + ".",
 				"status", null, "presence");
 			handleRoomLeft(data.Room);
 		},
