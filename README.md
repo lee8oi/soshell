@@ -16,9 +16,12 @@ Architecture highlights:
   HTML/CSS crosses the wire.
 * **Session resume**: every session (guest or account) gets a
   cryptographic resume token stored in `sessionStorage`. Reloads,
-  reconnects, and deploys restore identity and room automatically —
-  sessions survive server restarts via a persisted token registry
-  (7-day sliding expiry; `/logout` unbinds the device).
+  reconnects, and deploys restore identity and the full set of
+  joined rooms automatically — a session may hold up to 8
+  concurrent room memberships (`MaxRooms`), and resume rejoins
+  every one of them. Sessions survive server restarts via a
+  persisted token registry (7-day sliding expiry; `/logout`
+  unbinds the device).
 * **Stdlib-only user storage**: `internal/core/store.go` persists
   accounts (bcrypt-hashed passwords) to an atomically-written JSON
   file. No embedded database.
@@ -38,18 +41,37 @@ Architecture highlights:
 | `/login <name>` | lobby | log into a registered account (bcrypt, rate-limited) |
 | `/register <name>` | lobby | create an account (interactive prompts) |
 | `/logout` | lobby | return to guest identity (unbinds this device's resume token) |
-| `/join <room>` | lobby | join a room |
+| `/join <room>` | anywhere | join a room — works from the lobby *and* from a room; a session can join a second room without leaving the first |
 | `/rooms` | lobby | list active rooms |
 | `/clear` | lobby | clear the message view |
-| `/part` | room | leave the current room |
-| `/who` | room | list room members |
+| `/part [<room>]` | room | leave a room; bare `/part` leaves your only room — several rooms joined and no arg prints a usage listing them |
+| `/who [<room>]` | room | list room members; bare `/who` lists the room of the active tab |
 
 Chat: any non-`/` line while in a room is broadcast to all members
-(sender included), rendered as `[name] text`. In the lobby it draws
-a hint instead.
+(sender included), rendered as `[name] text`. The line needs a
+target room: the active tab supplies it, but a session in several
+rooms sending an untagged line gets an error ("chat needs a target
+room"), not a broadcast. In the lobby it draws a hint instead.
+
+The tab bar holds a Status tab plus one tab per joined room, with
+unread-count badges capped at `99+`; every new connection greets
+with "Connected to Soshell."
 
 Passwords must be 8–72 bytes. Failed logins are throttled per
 account and per IP (5 strikes, escalating 30s → 15m blocks).
+
+## Keyboard shortcuts
+
+* **Alt+1…9** — quick-switch to tab 1…9 from anywhere, including
+  while typing in the composer. Global; inert on macOS (Alt
+  produces symbol characters there, so the digits never match).
+* **Arrow Left / Arrow Right, Home / End** — move between tabs
+  while focus is in the tab bar.
+* **Delete** (the key labeled Delete on macOS sends Backspace) —
+  with a room tab focused, leave that room: issues `/part` for
+  that room.
+* **×** on a room tab — leave that room (mouse affordance; same
+  `/part`).
 
 ## Build & Test
 
