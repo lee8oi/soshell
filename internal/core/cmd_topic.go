@@ -39,8 +39,10 @@ func init() {
 			}
 
 			// Bare: show the topic (or the explicit empty state).
+			// Durable (task 092): topics ride the atomic-JSON store
+			// and outlive room emptiness + restart.
 			if len(args) == 0 {
-				if t := c.Hub.Topic(target); t != "" {
+				if t := c.Store.GetTopic(target); t != "" {
 					c.Session.SendInfo(map[string]string{"Topic": t})
 				} else {
 					c.Session.SendInfo(map[string]string{"Text": "No topic set."})
@@ -54,11 +56,10 @@ func init() {
 			// accepted and documented.
 			text := strings.Join(args, " ")
 			if text == "clear" {
-				if c.Hub.SetTopic(target, "") {
-					c.Hub.BroadcastTyped(target, Outbound{Type: MsgMessage,
-						Data: map[string]string{"Kind": "system", "Room": target,
-							"Text": "Topic cleared — set by " + c.Session.Name()}}, nil)
-				}
+				c.Store.SetTopic(target, "")
+				c.Hub.BroadcastTyped(target, Outbound{Type: MsgMessage,
+					Data: map[string]string{"Kind": "system", "Room": target,
+						"Text": "Topic cleared — set by " + c.Session.Name()}}, nil)
 				return
 			}
 
@@ -69,11 +70,10 @@ func init() {
 				c.Session.SendError("Topic too long (max 160 characters).")
 				return // unchanged state
 			}
-			if c.Hub.SetTopic(target, text) {
-				c.Hub.BroadcastTyped(target, Outbound{Type: MsgMessage,
-					Data: map[string]string{"Kind": "system", "Room": target,
-						"Text": "Topic: " + text + " — set by " + c.Session.Name()}}, nil)
-			}
+			c.Store.SetTopic(target, text)
+			c.Hub.BroadcastTyped(target, Outbound{Type: MsgMessage,
+				Data: map[string]string{"Kind": "system", "Room": target,
+					"Text": "Topic: " + text + " — set by " + c.Session.Name()}}, nil)
 		},
 	})
 }

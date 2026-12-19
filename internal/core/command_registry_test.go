@@ -11,9 +11,11 @@ import "testing"
 // intentionally not pinned).
 func TestCommandRegistryMembership(t *testing.T) {
 	wantChat := map[string]string{
+		"deop":    "revoke op status: /deop <name>",
 		"help":    "show available commands",
 		"join":    "join a room: /join <room>",
 		"nick":    "change your display name: /nick <name>",
+		"op":      "grant op status: /op <name>",
 		"part":    "leave a room: /part <room>",
 		"topic":   "show or set the room topic: /topic [<text>]",
 		"version": "show the soshell version",
@@ -21,11 +23,13 @@ func TestCommandRegistryMembership(t *testing.T) {
 	}
 	wantLobby := map[string]string{
 		"clear":    "clear the message view",
+		"deop":     "revoke op status: /deop <name>",
 		"help":     "show available commands",
 		"join":     "join a room: /join <room>",
 		"login":    "log into a registered account: /login <name>",
 		"logout":   "log out of the account",
 		"nick":     "change your display name: /nick <name>",
+		"op":       "grant op status: /op <name>",
 		"register": "create an account: /register <name>",
 		"rooms":    "list active rooms",
 		"version":  "show the soshell version",

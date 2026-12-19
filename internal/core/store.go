@@ -23,10 +23,36 @@ type userRecord struct {
 }
 
 // diskFormat is the on-disk envelope, versioned for future migration.
+// v1 -> v2 (task 065): legacy token last_room becomes Rooms.
+// v2 -> v3 (task 092, owner amendment 2): durable per-room ops
+// records (founders, ops, topics, bans) ride as Rooms — loaded on
+// open, written by the next persist; a v2 file without the field
+// loads as empty records (nothing is re-founded or wiped).
 type diskFormat struct {
 	Version int              `json:"version"`
 	Users   []userRecord     `json:"users"`
 	Tokens  []tokenDiskEntry `json:"tokens,omitempty"`
+	Rooms   *roomRecords     `json:"rooms,omitempty"`
+}
+
+// roomRecords is the durable per-room ops state (diskFormat v3).
+// Lifecycle (owner amendment 2): written on every change through the
+// store's atomic persist, loaded at startup, keyed by room name;
+// records MAY outlive room emptiness (GC never touches them —
+// slow accumulation is owner-accepted, sizes are tiny) and survive
+// restart; clearing is an explicit admin action, never automatic.
+type roomRecords struct {
+	Founders map[string]string      `json:"founders,omitempty"` // room -> founder account
+	Ops      map[string]map[string]bool `json:"ops,omitempty"`  // room -> op account set
+	Topics   map[string]string      `json:"topics,omitempty"`   // room -> topic text
+	Bans     map[string]roomBan     `json:"bans,omitempty"`     // room -> bans (consumed by 094)
+}
+
+// roomBan is one room's durable ban set (account names + IPs).
+// The container exists from v3 on; 094 builds the commands.
+type roomBan struct {
+	Names []string `json:"names,omitempty"`
+	IPs   []string `json:"ips,omitempty"`
 }
 
 // UserStore is the stdlib-only replacement for Tiedot: an in-memory
@@ -38,6 +64,14 @@ type UserStore struct {
 	mu     sync.RWMutex
 	byName map[string]*userRecord
 	path   string
+
+	// Durable per-room ops records (task 092, diskFormat v3) —
+	// guarded by mu, persisted with every mutation, never pruned
+	// automatically (records outlive room emptiness by owner rule).
+	founders map[string]string
+	ops      map[string]map[string]bool
+	topics   map[string]string
+	bans     map[string]roomBan
 
 	// Tokens is the resume-token registry persisted alongside the
 	// user records (same file, same atomic rename).
@@ -75,7 +109,14 @@ func (st *UserStore) HasAccount(name string) bool {
 
 // OpenUserStore loads (or initializes) the store backed by path.
 func OpenUserStore(path string) (*UserStore, error) {
-	st := &UserStore{byName: map[string]*userRecord{}, path: path}
+	st := &UserStore{
+		byName:   map[string]*userRecord{},
+		path:     path,
+		founders: map[string]string{},
+		ops:      map[string]map[string]bool{},
+		topics:   map[string]string{},
+		bans:     map[string]roomBan{},
+	}
 	st.Tokens = newTokenRegistry(st)
 	data, err := os.ReadFile(path)
 	switch {
@@ -84,16 +125,34 @@ func OpenUserStore(path string) (*UserStore, error) {
 		if err := json.Unmarshal(data, &disk); err != nil {
 			return nil, fmt.Errorf("parse %s: %w", path, err)
 		}
-		if disk.Version != 1 && disk.Version != 2 {
+		if disk.Version != 1 && disk.Version != 2 && disk.Version != 3 {
 			return nil, fmt.Errorf("%s: unsupported store version %d", path, disk.Version)
 		}
 		if disk.Version == 1 {
 			// v1 -> v2 migration (task 065): legacy last_room becomes
-			// a one-element room set; the next persist writes v2.
+			// a one-element room set; the next persist writes the
+			// current version (v3).
 			for i := range disk.Tokens {
 				if disk.Tokens[i].LastRoom != "" && len(disk.Tokens[i].Rooms) == 0 {
 					disk.Tokens[i].Rooms = []string{disk.Tokens[i].LastRoom}
 				}
+			}
+		}
+		// v2 -> v3 (task 092): the rooms field is simply absent on
+		// v2 files — records stay empty until an admin change writes
+		// them; nothing is re-founded, no existing state is wiped.
+		if disk.Rooms != nil {
+			if disk.Rooms.Founders != nil {
+				st.founders = disk.Rooms.Founders
+			}
+			if disk.Rooms.Ops != nil {
+				st.ops = disk.Rooms.Ops
+			}
+			if disk.Rooms.Topics != nil {
+				st.topics = disk.Rooms.Topics
+			}
+			if disk.Rooms.Bans != nil {
+				st.bans = disk.Rooms.Bans
 			}
 		}
 		for i := range disk.Users {
@@ -123,7 +182,12 @@ func (st *UserStore) persistLocked() error {
 		st.Tokens.sweepExpired()
 		tokens = st.Tokens.snapshot()
 	}
-	blob, err := json.MarshalIndent(diskFormat{Version: 2, Users: users, Tokens: tokens}, "", "  ")
+	blob, err := json.MarshalIndent(diskFormat{
+		Version: 3,
+		Users:   users,
+		Tokens:  tokens,
+		Rooms:   st.roomSnapshotLocked(),
+	}, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -153,6 +217,166 @@ func (st *UserStore) Persist() error {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	return st.persistLocked()
+}
+
+// --- Durable room records (task 092, owner amendment 2) ---
+// Every mutator persists atomically under st.mu (the Register
+// pattern: lock, mutate, persistLocked, unlock); readers are plain
+// locked reads. NOTHING here ever prunes automatically — records
+// outlive room emptiness and restart; clearing is explicit (a
+// mutator call, today only ClearFounder / SetTopic("") / RemoveOp;
+// 094 adds the ban clear). Keys are normalized lowercase — account
+// names are canonical-lowercase (Register), so role checks compare
+// like with like.
+
+// roomSnapshotLocked builds the v3 rooms payload; nil when every
+// collection is empty so small files stay small. Caller holds st.mu.
+func (st *UserStore) roomSnapshotLocked() *roomRecords {
+	if len(st.founders) == 0 && len(st.ops) == 0 &&
+		len(st.topics) == 0 && len(st.bans) == 0 {
+		return nil
+	}
+	return &roomRecords{
+		Founders: st.founders,
+		Ops:      st.ops,
+		Topics:   st.topics,
+		Bans:     st.bans,
+	}
+}
+
+// Founder returns room's durable founder account ("" = roleless or
+// guest-created). Read once per role check — cheap.
+func (st *UserStore) Founder(room string) string {
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	return st.founders[room]
+}
+
+// SetFounder records room's founder. Callers guard against
+// overwriting an existing durable record (founder immutability —
+// /transfer deferred, global-admin supersession goes through
+// ClearFounder).
+func (st *UserStore) SetFounder(room, account string) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.founders[room] = strings.ToLower(account)
+	_ = st.persistLocked()
+}
+
+// ClearFounder removes the founder record — the global-admin
+// supersession primitive (sole exception to founder immutability).
+func (st *UserStore) ClearFounder(room string) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if _, ok := st.founders[room]; !ok {
+		return
+	}
+	delete(st.founders, room)
+	_ = st.persistLocked()
+}
+
+// IsOp reports whether account holds op in room.
+func (st *UserStore) IsOp(room, account string) bool {
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	return st.ops[room][strings.ToLower(account)]
+}
+
+// AddOp grants op in room; reports false (and writes nothing) when
+// already held.
+func (st *UserStore) AddOp(room, account string) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	key := strings.ToLower(account)
+	set := st.ops[room]
+	if set == nil {
+		set = map[string]bool{}
+		st.ops[room] = set
+	}
+	if set[key] {
+		return false
+	}
+	set[key] = true
+	_ = st.persistLocked()
+	return true
+}
+
+// RemoveOp revokes op in room; reports false (and writes nothing)
+// when not held.
+func (st *UserStore) RemoveOp(room, account string) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	set := st.ops[room]
+	if set == nil || !set[strings.ToLower(account)] {
+		return false
+	}
+	delete(set, strings.ToLower(account))
+	if len(set) == 0 {
+		delete(st.ops, room)
+	}
+	_ = st.persistLocked()
+	return true
+}
+
+// OpList returns room's op accounts (map order — callers that need
+// determinism sort).
+func (st *UserStore) OpList(room string) []string {
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	out := make([]string, 0, len(st.ops[room]))
+	for a := range st.ops[room] {
+		out = append(out, a)
+	}
+	return out
+}
+
+// GetTopic returns room's durable topic ("" = none). Replaces the
+// old room-lifetime Hub.topics (owner amendment 2).
+func (st *UserStore) GetTopic(room string) string {
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	return st.topics[room]
+}
+
+// SetTopic sets room's topic; empty text clears the record (the
+// durable equivalent of /topic clear — an explicit change, never
+// automatic).
+func (st *UserStore) SetTopic(room, text string) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if text == "" {
+		if _, ok := st.topics[room]; !ok {
+			return
+		}
+		delete(st.topics, room)
+	} else {
+		st.topics[room] = text
+	}
+	_ = st.persistLocked()
+}
+
+// Ban returns room's durable ban set (zero value = none). The
+// container ships in v3; 094 builds the commands on top.
+func (st *UserStore) Ban(room string) roomBan {
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	return st.bans[room]
+}
+
+// SetBan replaces room's durable ban set (zero value clears —
+// explicit, never automatic). 094's mutator entry point.
+func (st *UserStore) SetBan(room string, b roomBan) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if len(b.Names) == 0 && len(b.IPs) == 0 {
+		if _, ok := st.bans[room]; !ok {
+			return
+		}
+		delete(st.bans, room)
+	} else {
+		st.bans[room] = b
+	}
+	_ = st.persistLocked()
 }
 
 // Password policy: bcrypt hashes at most the first 72 input bytes, so
@@ -212,7 +436,7 @@ func (st *UserStore) Login(name, pass string) (*User, error) {
 	if err := bcrypt.CompareHashAndPassword(rec.Pass, []byte(pass)); err != nil {
 		return nil, ErrBadCredentials
 	}
-	return &User{Name: rec.Name, Email: rec.Email, auth: true}, nil
+	return &User{Name: rec.Name, Email: rec.Email, auth: true, login: rec.Name}, nil
 }
 
 // dummyHash is compared against when the account does not exist.
@@ -229,6 +453,11 @@ type User struct {
 	Name  string
 	Email string
 	auth  bool
+	// login is the ACCOUNT name this identity is bound to ("" for
+	// guests). Set at /login, carried through /nick (088's rename
+	// must not shed or assume a role) and resume — role checks
+	// (task 092) read THIS, never the display name.
+	login string
 }
 
 // Authenticated reports whether this user has logged in.

@@ -337,6 +337,15 @@ func (s *Session) Name() string {
 	return s.user.Name
 }
 
+// LoginName returns the ACCOUNT name this session is bound to ("" for
+// guests). Role checks (task 092) key on THIS, never the display
+// name — /nick changes Name only.
+func (s *Session) LoginName() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.user.login
+}
+
 // setUser replaces the session identity (login/logout/resume).
 func (s *Session) setUser(u *User) {
 	s.mu.Lock()
@@ -424,6 +433,13 @@ type Server struct {
 	// (abuse floor, task 084). Nil selects the package default
 	// (burst 5, refill 1 per 2s).
 	ChatLimiter *ChatLimiter
+
+	// GlobalAdmins is the set of server-operator account names
+	// (lowercase; task 092, owner amendment 1): configured at
+	// startup from the -admin flag — a server-config act, never
+	// chat-mutable. Supersedes room powers in any room. Nil/empty
+	// = no operators.
+	GlobalAdmins map[string]bool
 
 	// Live-session registry (item 34, incident G7): the Hub only knows
 	// room members, so lobby sessions are invisible to it and the hub
@@ -531,6 +547,7 @@ func (srv *Server) ServeWS(w http.ResponseWriter, r *http.Request) {
 	ctx.RemoteIP = remoteIP(r, srv.TrustProxy)
 	ctx.LoginLimiter = srv.loginLimiter()
 	ctx.ChatLimiter = srv.chatLimiter()
+	ctx.GlobalAdmins = srv.GlobalAdmins
 
 	srv.track(sess)
 	var done sync.WaitGroup
@@ -720,6 +737,13 @@ func (srv *Server) handleResume(sess *Session, token string) {
 	var u *User
 	if e.Auth {
 		u = &User{Name: e.Name, auth: true}
+		// Role keying (092): retain the ACCOUNT name when the
+		// restored display name still IS one — a renamed authed
+		// user (088 edge) resumes without a login name and
+		// regains roles only by re-login (documented).
+		if srv.Store.HasAccount(e.Name) {
+			u.login = e.Name
+		}
 	} else {
 		u = &User{Name: e.Name}
 	}

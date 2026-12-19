@@ -60,9 +60,12 @@ func init() {
 			// Swap the session identity. Login already hands the
 			// session its own User copy (Store.Login returns a
 			// fresh one), so building another copy here can never
-			// alias the store's records.
+			// alias the store's records. login is CARRIED, never
+			// shed (task 092): /nick changes the display only —
+			// roles key to the account name and follow it.
 			u := c.Session.User()
-			c.Session.setUser(&User{Name: name, Email: u.Email, auth: u.auth})
+			c.Session.setUser(&User{Name: name, Email: u.Email,
+				auth: u.auth, login: u.login})
 
 			// Tell THIS client so the identity chip and the
 			// mention scan's own-name anchor (myName, 085) follow

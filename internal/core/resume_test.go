@@ -333,8 +333,9 @@ func TestLegacyV1DiskMigratesToV2(t *testing.T) {
 		t.Fatalf("migrated rooms = %v, want [general]", e.Rooms)
 	}
 
-	// Round-trip: the next persist writes v2 (rooms, no last_room)
-	// and a reopen keeps the set intact.
+	// Round-trip: the next persist writes the current envelope
+	// version (v3 since task 092) with the rooms field and no
+	// last_room; a reopen keeps the set intact.
 	if err := st.Persist(); err != nil {
 		t.Fatal(err)
 	}
@@ -346,19 +347,21 @@ func TestLegacyV1DiskMigratesToV2(t *testing.T) {
 	if err := json.Unmarshal(blob, &d); err != nil {
 		t.Fatal(err)
 	}
-	if d.Version != 2 {
-		t.Fatalf("persisted version = %d, want 2", d.Version)
+	// v3 since task 092 (v2->v3 added the rooms-records field);
+	// the legacy-token migration behavior is unchanged.
+	if d.Version != 3 {
+		t.Fatalf("persisted version = %d, want 3", d.Version)
 	}
 	if len(d.Tokens) != 1 || len(d.Tokens[0].Rooms) != 1 || d.Tokens[0].Rooms[0] != "general" {
 		t.Fatalf("persisted tokens = %+v, want one entry with rooms [general]", d.Tokens)
 	}
 	if d.Tokens[0].LastRoom != "" {
-		t.Fatalf("v1 last_room leaked into the v2 write: %q", d.Tokens[0].LastRoom)
+		t.Fatalf("v1 last_room leaked into the v3 write: %q", d.Tokens[0].LastRoom)
 	}
 
 	st2, err := OpenUserStore(path)
 	if err != nil {
-		t.Fatalf("reopen v2 file: %v", err)
+		t.Fatalf("reopen v3 file: %v", err)
 	}
 	e2, ok := st2.Tokens.Verify(raw)
 	if !ok || len(e2.Rooms) != 1 || e2.Rooms[0] != "general" {

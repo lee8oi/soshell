@@ -2,6 +2,7 @@ package core
 
 import (
 	"sort"
+	"strings"
 	"sync"
 )
 
@@ -13,11 +14,6 @@ import (
 type Hub struct {
 	mu    sync.Mutex
 	rooms map[string]map[*Session]struct{}
-	// topics maps room name -> topic text (FG-D). Entries live
-	// exactly as long as the room: created only for existing rooms,
-	// deleted with the room in Leave — room-lifetime, in-memory,
-	// no persistence. Guarded by mu.
-	topics map[string]string
 }
 
 // MaxRooms caps how many rooms one session may belong to at once
@@ -28,10 +24,7 @@ const MaxRooms = 8
 
 // NewHub returns an empty hub.
 func NewHub() *Hub {
-	return &Hub{
-		rooms:  map[string]map[*Session]struct{}{},
-		topics: map[string]string{},
-	}
+	return &Hub{rooms: map[string]map[*Session]struct{}{}}
 }
 
 // Join adds sess to room (per-room idempotent — membership is a set).
@@ -72,8 +65,11 @@ func (h *Hub) Leave(room string, sess *Session) (wasMember bool) {
 	delete(set, sess)
 	sess.removeRoom(room)
 	if len(set) == 0 {
+		// Membership GC only. Durable room records (founders, ops,
+		// topics, bans — task 092) live in the UserStore and are
+		// NEVER pruned here: they outlive room emptiness by owner
+		// rule (clearing is an explicit admin action).
 		delete(h.rooms, room)
-		delete(h.topics, room) // FG-D: topic dies with the empty room
 	}
 	return true
 }
@@ -141,28 +137,24 @@ func (h *Hub) RoomCount(room string) int {
 	return len(h.rooms[room])
 }
 
-// SetTopic sets room's topic (empty text clears it). It refuses
-// rooms that do not exist, so no orphan topic entry can outlive the
-// room GC. Returns false when the room is unknown.
-func (h *Hub) SetTopic(room, text string) bool {
+// MemberByAny returns a live member of room whose display name or
+// (for authenticated members) account login matches name,
+// case-insensitive — the /op // /deop target resolver (task 092).
+// First match wins; duplicate displays are a guest-cosmetic edge
+// (accepted). Lock order: Hub.mu -> Session.mu (Name/LoginName).
+func (h *Hub) MemberByAny(room, name string) *Session {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if _, ok := h.rooms[room]; !ok {
-		return false
+	for s := range h.rooms[room] {
+		if strings.EqualFold(s.Name(), name) {
+			return s
+		}
+		if s.User().Authenticated() &&
+			strings.EqualFold(s.LoginName(), name) {
+			return s
+		}
 	}
-	if text == "" {
-		delete(h.topics, room)
-	} else {
-		h.topics[room] = text
-	}
-	return true
-}
-
-// Topic returns room's topic ("" when unset).
-func (h *Hub) Topic(room string) string {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.topics[room]
+	return nil
 }
 
 // Rooms lists room names with non-zero membership.

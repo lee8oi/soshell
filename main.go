@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -36,8 +37,21 @@ func main() {
 		origin      = flag.String("origin", "", `allowed websocket origin, e.g. "https://soshell.leeforest.dev" (empty = any, local dev only)`)
 		trustProxy  = flag.Bool("trust-proxy", false, "trust X-Forwarded-For (enable only behind the leeforest gateway)")
 		shutdownDur = flag.Duration("shutdown-grace", 4*time.Second, "graceful shutdown budget (gateway SIGKILLs at 5s)")
+		admins      = flag.String("admin", "", "comma-separated global admin account names (server-config act; never chat-mutable)")
 	)
 	flag.Parse()
+
+	// Global admin set (task 092): lowercase to match the store's
+	// canonical account names; empty = no operators.
+	var globalAdmins map[string]bool
+	if *admins != "" {
+		globalAdmins = map[string]bool{}
+		for _, a := range strings.Split(*admins, ",") {
+			if a = strings.ToLower(strings.TrimSpace(a)); a != "" {
+				globalAdmins[a] = true
+			}
+		}
+	}
 
 	core.SetVersion(versionFile)
 	log.SetPrefix("soshell v" + core.Version + ": ")
@@ -51,10 +65,11 @@ func main() {
 	}
 
 	srvCore := &core.Server{
-		Hub:         core.NewHub(),
-		Store:       store,
-		AllowOrigin: *origin,
-		TrustProxy:  *trustProxy,
+		Hub:          core.NewHub(),
+		Store:        store,
+		AllowOrigin:  *origin,
+		TrustProxy:   *trustProxy,
+		GlobalAdmins: globalAdmins,
 	}
 
 	mux := http.NewServeMux()

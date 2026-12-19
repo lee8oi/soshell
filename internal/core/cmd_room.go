@@ -39,12 +39,24 @@ func init() {
 				c.Session.SendError("You may join at most " + strconv.Itoa(MaxRooms) + " rooms.")
 				return
 			}
-			c.Hub.Join(room, c.Session)
+			existing := c.Hub.Join(room, c.Session)
+			// Founder-on-create (task 092): the FIRST authenticated
+			// creator of a brand-new room becomes its founder.
+			// Guest creates stay roleless (any-member culture); an
+			// existing durable founder record is never overwritten
+			// (stale-op hazard owner-accepted — records outlive
+			// room death); a guest who registers later does NOT
+			// retro-found (the founding moment passed at Join).
+			if existing == 0 && c.Session.User().Authenticated() &&
+				c.Store.Founder(room) == "" {
+				c.Store.SetFounder(room, c.Session.LoginName())
+			}
 			c.Store.Tokens.AddRoom(c.Session.resumeTokenOf(), room)
 			c.Session.sendEnqueue(Outbound{Type: MsgJoined, Data: map[string]string{"Room": room}})
 			// FG-D: a set topic greets the joiner right after the
-			// ack (no topic -> nothing on join).
-			if t := c.Hub.Topic(room); t != "" {
+			// ack (no topic -> nothing on join). Durable since 092 —
+			// the greeting survives restarts and room-empty cycles.
+			if t := c.Store.GetTopic(room); t != "" {
 				c.Session.sendEnqueue(Outbound{Type: MsgMessage, Data: map[string]string{
 					"Kind": "system", "Room": room, "Text": "Topic: " + t}})
 			}

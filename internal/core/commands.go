@@ -54,6 +54,11 @@ type Ctx struct {
 	// limiter, while direct-ctx tests default to unlimited.
 	ChatLimiter *ChatLimiter
 
+	// GlobalAdmins is the set of server-operator account names
+	// (lowercase; task 092) — configured by server flag, never
+	// chat-mutable. Nil = no operators. ServeWS wires it.
+	GlobalAdmins map[string]bool
+
 	// work receives inbound lines (with the envelope's Room tag,
 	// "" when untagged) to be interpreted as commands/chat.
 	work chan workItem
