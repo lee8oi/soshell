@@ -6,10 +6,11 @@ import (
 )
 
 // Room metadata family: /topic. Self-registers at init — see the
-// drop-in pattern in commands.go. Design §4 FG-D (owner-approved
-// 19 Dec): any member may set (no roles model), single line,
-// ≤160 characters; the topic is in-memory and room-lifetime (hub
-// GC drops it with the empty room).
+// drop-in pattern in commands.go. Origin: design/feature-gaps FG-D
+// (single line, ≤160, clear token); MUTATION is op-gated since task
+// 093 in rooms that have an owner (design/channel-ops §3 + owner
+// ruling 19 Dec) — reading stays universal, roleless rooms keep
+// any-member behavior. Topics are durable (task 092: Store, v3).
 
 // maxTopicRunes bounds a topic in Unicode code points.
 const maxTopicRunes = 160
@@ -40,13 +41,28 @@ func init() {
 
 			// Bare: show the topic (or the explicit empty state).
 			// Durable (task 092): topics ride the atomic-JSON store
-			// and outlive room emptiness + restart.
+			// and outlive room emptiness + restart. VIEW IS NEVER
+			// GATED — reading the topic is universal (093).
 			if len(args) == 0 {
 				if t := c.Store.GetTopic(target); t != "" {
 					c.Session.SendInfo(map[string]string{"Topic": t})
 				} else {
 					c.Session.SendInfo(map[string]string{"Text": "No topic set."})
 				}
+				return
+			}
+
+			// Op gate (task 093, design/channel-ops §3): set AND
+			// clear require op-or-better ONLY when the room has an
+			// owner — the durable founder record, not member
+			// presence (records outlive membership now). No owner =
+			// today's any-member behavior, byte-identical. The only
+			// failing tier is a non-op member/guest (founder and op
+			// pass; global admin folds in via isOpOrBetter — never
+			// refuses), hence the op-status refusal copy. Sev absent
+			// = alert (default).
+			if c.Store.Founder(target) != "" && !c.isOpOrBetter(target) {
+				c.Session.SendError("You need op status in this room.")
 				return
 			}
 
