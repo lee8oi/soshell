@@ -130,6 +130,18 @@ html {
 .msg.info {
 	color: var(--info);
 }
+/* FG-C mention highlight: the tagged user's line carries an accent
+   edge + bold author. Visual only — the tab's accessible name carries
+   the word "mention" (never colour-alone). NO background change: the
+   author/ts colors are contrast-tuned to the default panel bg (axe
+   color-contrast floor), so the tint stays off the line itself.
+   Inset shadow: no layout shift. */
+.msg.mention {
+	box-shadow: inset 3px 0 0 var(--accent);
+}
+.msg.mention .msg-author {
+	font-weight: 700;
+}
 .ts {
 	flex-shrink: 0;
 	color: var(--fg-3);
@@ -181,6 +193,30 @@ html {
 }
 .chip[hidden] {
 	display: none; /* .chip's display must not defeat [hidden] */
+}
+/* FG-C opt-in Notification control: chip visual, real button
+   semantics; hidden by default and by [hidden] after its outcome. */
+#notif-btn {
+	display: inline-block;
+	padding: 2px var(--space-2);
+	border-radius: var(--radius-pill);
+	background: var(--bg-2);
+	border: 1px solid var(--border);
+	font-size: var(--fs-meta);
+	line-height: var(--lh-chrome);
+	color: var(--fg-1);
+	white-space: nowrap;
+	cursor: pointer;
+	max-width: 40vw;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+#notif-btn[hidden] {
+	display: none; /* same [hidden]-defeat guard as .chip */
+}
+#notif-btn:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 1px;
 }
 #status-box {
 	/* CONNECTION-state chip only (item 51 split): retry notices from

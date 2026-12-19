@@ -186,7 +186,7 @@
 		var rec = {
 			id: id, kind: "room", title: room,
 			btn: btn, panel: panel, log: log, badge: badge,
-			unread: 0, room: room
+			unread: 0, mention: false, room: room
 		};
 		tabs[id] = rec;
 		tabOrder.push(id);
@@ -211,6 +211,7 @@
 		var idx = tabOrder.indexOf(id);
 		if (idx >= 0) { tabOrder.splice(idx, 1); }
 		if (activeTabId === id) { activateTab("status"); }
+		updateTitle(); // FG-C: dropped tab's unread leaves the total
 		if (hadFocus) {
 			var landing = tabs[activeTabId];
 			if (landing) { landing.btn.focus(); }
@@ -229,15 +230,29 @@
 		var t = tabs[id];
 		if (!t) { return; }
 		t.unread = 0;
+		t.mention = false; // FG-C: clear-on-activate — same rule as unread
 		t.badge.hidden = true;
 		t.badge.textContent = "";
 		// Accessible twin: drop the count from the tab's name.
 		t.btn.removeAttribute("aria-label");
+		updateTitle();
 	}
 
-	function bumpUnread(id) {
+	// FG-C: document.title tracks total unread across tabs —
+	// "(N) soshell" while any exists, plain "soshell" when cleared.
+	function updateTitle() {
+		var n = 0;
+		for (var i = 0; i < tabOrder.length; i++) {
+			var t = tabs[tabOrder[i]];
+			if (t) { n += t.unread; }
+		}
+		document.title = n > 0 ? "(" + n + ") soshell" : "soshell";
+	}
+
+	function bumpUnread(id, mention) {
 		var t = tabs[id];
 		if (!t || id === activeTabId) { return; }
+		if (mention) { t.mention = true; }
 		t.unread++;
 		// 99+ caps on RENDER (task 068) — the counter keeps counting
 		// so clear-on-activate resets from the true total.
@@ -248,7 +263,12 @@
 		// accessible name (the visible badge alone is decorative).
 		// The label must CONTAIN the visible text (axe
 		// label-content-name-mismatch): title + badge text verbatim.
-		t.btn.setAttribute("aria-label", t.title + shown + " unread");
+		// A pending mention appends the word "mention" — distinct
+		// from a plain unread count, and not colour-alone (FG-C).
+		var label = t.title + shown + " unread" +
+			(t.mention ? ", mention" : "");
+		t.btn.setAttribute("aria-label", label);
+		updateTitle();
 	}
 
 	// Status attention dot (task 068): lit by an error arriving while
@@ -445,7 +465,11 @@
 	// Review-2 §4: 22px initials roundel before the name (first code
 	// point of trim()'d name, uppercased; guests included). Empty
 	// name falls through to the existing whole-chip hide.
+	// myName mirrors the chip value (FG-C): the own-name anchor for
+	// the mention scan; "" = unknown, scans never match.
+	var myName = "";
 	function setIdentity(name) {
+		myName = name || "";
 		while (identityChip.firstChild) {
 			identityChip.removeChild(identityChip.firstChild);
 		}
@@ -477,6 +501,74 @@
 		} else {
 			connChip.hidden = true;
 		}
+	}
+
+	// ===== FG-C: mentions + attention =====
+
+	// Does text contain @name as a whole token? Boundary = the name
+	// charset ([A-Za-z0-9_-] — account names are \w, guests carry
+	// "Guest-" hyphens), so @dev never matches @devon or @dev-ness
+	// and x@dev (email-ish) never matches. Case-insensitive; the
+	// name is escaped so it can never act as a regexp.
+	function mentionsMe(text, name) {
+		if (!text || !name) { return false; }
+		var esc = String(name).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+		return new RegExp("(^|[^\\w-])@" + esc + "(?![\\w-])", "i")
+			.test(text);
+	}
+
+	function notifSupported() {
+		return typeof window.Notification === "function";
+	}
+
+	// One-shot opt-in control: visible only while permission is
+	// undecided and the API exists; the click IS the gesture that
+	// requests (never at load). Granted → notifications on; denied
+	// or unsupported → silent fallback to title + badge (the
+	// notification is never the only channel). The control hides on
+	// outcome either way — no nagging.
+	function initNotifButton() {
+		var btn = document.getElementById("notif-btn");
+		if (!btn) { return; }
+		if (!notifSupported() || window.Notification.permission !== "default") {
+			btn.hidden = true;
+			return;
+		}
+		btn.hidden = false;
+		btn.addEventListener("click", function () {
+			btn.hidden = true;
+			try {
+				Promise.resolve(window.Notification.requestPermission())
+					.catch(function () { /* silent fallback */ });
+			} catch (e) { /* silent fallback */ }
+		});
+	}
+
+	// Mention notification: issued ONLY while the page is hidden
+	// (visible users get the live highlight — no double ping) and
+	// only when permission is already granted. Coalesced by tag:
+	// one live notification, latest wins. Click focuses the window
+	// and activates the room tab (clear-on-activate runs there —
+	// no separate clearing rule).
+	function maybeNotify(room, from, text) {
+		if (!room || !notifSupported()) { return; }
+		if (window.Notification.permission !== "granted") { return; }
+		if (!document.hidden) { return; }
+		var snippet = String(text || "");
+		if (snippet.length > 120) { snippet = snippet.slice(0, 120) + "…"; }
+		var n = new window.Notification("soshell", {
+			tag: "soshell-mention",
+			body: from + " in " + room + ": " + snippet
+		});
+		n.onclick = function () {
+			try { n.close(); } catch (e) { /* already gone */ }
+			window.focus();
+			var id = roomTabId(room);
+			if (tabs[id]) {
+				activateTab(id);
+				tabs[id].btn.focus();
+			}
+		};
 	}
 
 	function scrollToBottom(log) {
@@ -546,7 +638,9 @@
 	// never yanked; the pill surfaces instead.
 	// Routing targets: "status" | "active" | "room:<name>" — room
 	// lines route by the frame's Room tag (task 63).
-	function appendLine(cls, text, target, author, unread) {
+	// mention (FG-C): truthy when the caller judged this line a
+	// mention for THIS recipient — rides the background-unread bump.
+	function appendLine(cls, text, target, author, unread, mention) {
 		if (typeof text !== "string" || text === "") { return; }
 		var tab = resolveTarget(target);
 		var div = document.createElement("div");
@@ -584,7 +678,7 @@
 			if (pinnedBefore) { scrollToBottom(tab.log); }
 			updateJumpPill();
 		} else if (unread && tab.kind === "room") {
-			bumpUnread(tab.id);
+			bumpUnread(tab.id, mention);
 		}
 		return div; // task 071: callers may need to mark their line
 	}
@@ -604,13 +698,30 @@
 	var handlers = {
 		message: function (data) {
 			if (data.From) {
+				// FG-C mention (client-side detection — decided over
+				// a per-recipient wire flag): only a live room tab's
+				// line can mention ME; own lines never do (From is
+				// the exact server-side name, same source as
+				// myName). Broadcast stays one identical frame.
+				var mentioned = !!data.Room &&
+					!!tabs[roomTabId(data.Room)] &&
+					data.From !== myName &&
+					mentionsMe(data.Text || "", myName);
 				// Room chat routes by the frame's Room tag (task 63);
 				// author passed separately for the §11 accent segment.
 				// A Room-less legacy frame falls back to Status — the
 				// currentRoom "room" keyword is retired. Chat is the
 				// only unread-badge trigger (task 068).
-				appendLine("msg", data.Text || "",
-					data.Room ? "room:" + data.Room : "status", data.From, true);
+				var line = appendLine("msg", data.Text || "",
+					data.Room ? "room:" + data.Room : "status",
+					data.From, true, mentioned);
+				if (mentioned && line) {
+					// Highlight in the message itself (designer
+					// rec): visual twin of the tab's "mention"
+					// accessible name — never the only channel.
+					line.classList.add("mention");
+					maybeNotify(data.Room, data.From, data.Text || "");
+				}
 				return;
 			}
 			// System lines -> Status (Q1: system traffic own tab).
@@ -1012,6 +1123,7 @@
 	});
 
 	bootstrapStatusTab();
+	initNotifButton(); // FG-C: opt-in control (gesture-only prompt)
 	activateTab("status");
 	connect();
 })();

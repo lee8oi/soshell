@@ -28,6 +28,12 @@
 			<h1 class="brand">soshell</h1>
 			<span id="status-box" class="chip chip-status"></span>
 			<span id="identity-chip" class="chip chip-identity" hidden></span>
+			<!-- FG-C: Notification opt-in — hidden until scripts.js
+			     init confirms an undecided permission; the click is
+			     the only thing that may prompt (never at load).
+			     Outside the tablist (open a11y flag (a) binds the
+			     tablist only). -->
+			<button type="button" id="notif-btn" hidden>enable notifications</button>
 			<!-- Tab strip lives inside the banner landmark (item 57:
 			     nav[role=tablist] alone is not a landmark and trips
 			     axe's region rule; nesting keeps every bind point). -->
