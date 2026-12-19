@@ -101,3 +101,106 @@ func (srv *Server) loginLimiter() *Limiter {
 	}
 	return defaultLoginLimiter
 }
+
+// --- Chat abuse floor (task 084; design/feature-gaps §4 FG-A) ---
+
+// bucket is a token bucket: it starts full at burst tokens and
+// refills one token per `every`. noticed marks a throttle episode —
+// set on the first drop, cleared by the next accepted line, so the
+// sender sees exactly one throttle error per episode.
+type bucket struct {
+	tokens  float64
+	last    time.Time
+	noticed bool
+}
+
+// refill tops the bucket up for elapsed time, capped at burst. The
+// first call fills a fresh bucket.
+func (b *bucket) refill(now time.Time, burst int, every time.Duration) {
+	if b.last.IsZero() {
+		b.tokens = float64(burst)
+		b.last = now
+		return
+	}
+	if d := now.Sub(b.last); d > 0 {
+		b.tokens += float64(d) / float64(every)
+		if b.tokens > float64(burst) {
+			b.tokens = float64(burst)
+		}
+		b.last = now
+	}
+}
+
+// ChatLimiter is the chat abuse floor: a token bucket per session
+// plus one per remote IP, so a flood is stopped both within a
+// session and across fresh sessions from the same address (task 084;
+// design §4 FG-A, owner-adopted 19 Dec).
+//
+// Like Limiter, state is in-memory only — a restart clears it, and
+// the IP map grows with distinct addresses (no eviction; same stance
+// as the login Limiter). IP-hopping is accepted as unstoppable (no
+// accounts required to chat); no blocklists, no fingerprinting.
+type ChatLimiter struct {
+	mu    sync.Mutex
+	burst int
+	every time.Duration
+	ips   map[string]*bucket
+	now   func() time.Time // injectable for tests
+}
+
+// NewChatLimiter builds a limiter granting burst tokens per key,
+// refilling one token per every.
+func NewChatLimiter(burst int, every time.Duration) *ChatLimiter {
+	return &ChatLimiter{
+		burst: burst,
+		every: every,
+		ips:   map[string]*bucket{},
+		now:   time.Now,
+	}
+}
+
+// defaultChatLimiter is the production chat policy when a Server does
+// not configure one: burst 5, one token per 2 seconds (the
+// designer's proposal, owner-adopted 19 Dec).
+var defaultChatLimiter = NewChatLimiter(5, 2*time.Second)
+
+// Allow applies the floor to one chat line: sess is the sending
+// session's own bucket (owned by its Ctx, touched only from the
+// handler goroutine), ip the bucket shared by every session from that
+// address. Both must hold a token, and both consume only when both
+// allow. Returns (ok, notice): ok=false drops the line;
+// notice=true means show the one-per-episode throttle error (the
+// first drop after an accepted line — later drops stay silent, so a
+// flood cannot amplify into an error storm).
+func (cl *ChatLimiter) Allow(sess *bucket, ip string) (ok, notice bool) {
+	cl.mu.Lock()
+	defer cl.mu.Unlock()
+	now := cl.now()
+	sess.refill(now, cl.burst, cl.every)
+	ib, exists := cl.ips[ip]
+	if !exists {
+		ib = &bucket{}
+		cl.ips[ip] = ib
+	}
+	ib.refill(now, cl.burst, cl.every)
+	if sess.tokens >= 1 && ib.tokens >= 1 {
+		sess.tokens--
+		ib.tokens--
+		sess.noticed = false
+		return true, false
+	}
+	if !sess.noticed {
+		sess.noticed = true
+		return false, true
+	}
+	return false, false
+}
+
+// chatLimiter returns the server's configured chat limiter or the
+// package default.
+func (srv *Server) chatLimiter() *ChatLimiter {
+	if srv.ChatLimiter != nil {
+		return srv.ChatLimiter
+	}
+	return defaultChatLimiter
+}

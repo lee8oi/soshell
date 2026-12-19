@@ -394,6 +394,11 @@ type Server struct {
 	// doubling to 15m).
 	LoginLimiter *Limiter
 
+	// ChatLimiter throttles chat lines per session and per remote IP
+	// (abuse floor, task 084). Nil selects the package default
+	// (burst 5, refill 1 per 2s).
+	ChatLimiter *ChatLimiter
+
 	// Live-session registry (item 34, incident G7): the Hub only knows
 	// room members, so lobby sessions are invisible to it and the hub
 	// cannot enumerate every live websocket. This registry tracks every
@@ -499,6 +504,7 @@ func (srv *Server) ServeWS(w http.ResponseWriter, r *http.Request) {
 	ctx := NewCtx(sess, srv.Hub, srv.Store)
 	ctx.RemoteIP = remoteIP(r, srv.TrustProxy)
 	ctx.LoginLimiter = srv.loginLimiter()
+	ctx.ChatLimiter = srv.chatLimiter()
 
 	srv.track(sess)
 	var done sync.WaitGroup

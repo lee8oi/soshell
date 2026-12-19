@@ -49,9 +49,19 @@ type Ctx struct {
 	// May be nil in tests that don't care.
 	LoginLimiter *Limiter
 
+	// ChatLimiter applies the chat abuse floor (rate limit; task
+	// 084). Nil disables limiting — ServeWS wires the server's
+	// limiter, while direct-ctx tests default to unlimited.
+	ChatLimiter *ChatLimiter
+
 	// work receives inbound lines (with the envelope's Room tag,
 	// "" when untagged) to be interpreted as commands/chat.
 	work chan workItem
+
+	// chatBucket is this session's chat-rate bucket + throttle-
+	// episode flag. Only the handler goroutine touches it (Dispatch
+	// → ChatLimiter.Allow is the sole caller), so it needs no lock.
+	chatBucket bucket
 
 	mu       sync.Mutex // guards promptCh
 	promptCh chan string
@@ -112,6 +122,12 @@ func (c *Ctx) CloseDrain() {
 	close(c.work)
 }
 
+// maxChatRunes is the chat text length cap in Unicode code points
+// (task 084; design §4 FG-A — 1,000, owner-adopted 19 Dec). Overlong
+// lines are rejected whole, never truncated. Chat text only: commands
+// keep their own validation and never reach this check.
+const maxChatRunes = 1000
+
 // Dispatch interprets one inbound line. Lines beginning with "/" are
 // commands (room-agnostic — they resolve rooms from their own args);
 // everything else is chat when in a room, targeted by the envelope's
@@ -127,6 +143,23 @@ func (c *Ctx) Dispatch(line, room string) {
 
 	if !strings.HasPrefix(args[0], "/") {
 		if inRoom {
+			// Abuse floor (task 084, design §4 FG-A), chat text
+			// only: length cap first (content validation — an
+			// invalid line is rejected as invalid, not throttled),
+			// then the rate bucket; both gate the broadcast below.
+			// The lobby hint path and commands are untouched.
+			if utf8.RuneCountInString(line) > maxChatRunes {
+				c.Session.SendError("Message too long (max 1,000 characters).")
+				return
+			}
+			if c.ChatLimiter != nil {
+				if ok, notice := c.ChatLimiter.Allow(&c.chatBucket, c.RemoteIP); !ok {
+					if notice {
+						c.Session.SendError("You're sending messages too quickly. Slow down.")
+					}
+					return
+				}
+			}
 			target := room
 			if target == "" {
 				// Untagged line (legacy client): the sole room —
