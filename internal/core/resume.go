@@ -184,6 +184,29 @@ func (r *TokenRegistry) RemoveRoom(token, room string) {
 	}
 }
 
+// Rename updates the stored display name for token (task 088, FG-E:
+// a /nick must follow into the resume entry or resume restores the
+// old name). Auth and rooms are untouched. Empty token / no-op
+// names return without a write. Persist after releasing r.mu — the
+// lock-order and best-effort-durability notes on AddRoom apply
+// verbatim.
+func (r *TokenRegistry) Rename(token, name string) {
+	if token == "" || r == nil || name == "" {
+		return
+	}
+	key := hashToken(token)
+	r.mu.Lock()
+	e, ok := r.entries[key]
+	if !ok || e.Name == name {
+		r.mu.Unlock()
+		return
+	}
+	e.Name = name
+	r.entries[key] = e
+	r.mu.Unlock()
+	_ = r.persist()
+}
+
 // Delete removes the token if present and persists.
 func (r *TokenRegistry) Delete(token string) {
 	key := hashToken(token)

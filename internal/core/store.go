@@ -63,6 +63,16 @@ func ValidEmail(email string) bool {
 	return emailRe.MatchString(email)
 }
 
+// HasAccount reports whether name is held by a registered account.
+// Lookup is case-insensitive — accounts are keyed lowercase, exactly
+// like Register's uniqueness check (task 088, /nick's guard).
+func (st *UserStore) HasAccount(name string) bool {
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	_, ok := st.byName[strings.ToLower(name)]
+	return ok
+}
+
 // OpenUserStore loads (or initializes) the store backed by path.
 func OpenUserStore(path string) (*UserStore, error) {
 	st := &UserStore{byName: map[string]*userRecord{}, path: path}

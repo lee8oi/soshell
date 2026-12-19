@@ -13,6 +13,7 @@ func TestCommandRegistryMembership(t *testing.T) {
 	wantChat := map[string]string{
 		"help":    "show available commands",
 		"join":    "join a room: /join <room>",
+		"nick":    "change your display name: /nick <name>",
 		"part":    "leave a room: /part <room>",
 		"topic":   "show or set the room topic: /topic [<text>]",
 		"version": "show the soshell version",
@@ -24,6 +25,7 @@ func TestCommandRegistryMembership(t *testing.T) {
 		"join":     "join a room: /join <room>",
 		"login":    "log into a registered account: /login <name>",
 		"logout":   "log out of the account",
+		"nick":     "change your display name: /nick <name>",
 		"register": "create an account: /register <name>",
 		"rooms":    "list active rooms",
 		"version":  "show the soshell version",
