@@ -46,7 +46,19 @@ Architecture highlights:
 | `/clear` | lobby | clear the message view |
 | `/part [<room>]` | room | leave a room; bare `/part` leaves your only room — several rooms joined and no arg prints a usage listing them |
 | `/who [<room>]` | room | list room members; bare `/who` lists the room of the active tab |
-| `/topic [<text>]` | room | show or set the room topic — bare shows "No topic set." when absent; single line, ≤160 characters, any member may set; the sole word `clear` clears (a topic that is exactly "clear" is unreachable); in-memory, room-lifetime — joining a room with a topic shows "Topic: <text>" after the ack |
+| `/topic [<text>]` | room | show or set the room topic — bare shows "No topic set." when absent; single line, ≤160 characters; op-or-better in rooms with roles ("You need op status in this room."), any member in roleless rooms; the sole word `clear` clears (a topic that is exactly "clear" is unreachable); durable — survives restarts and empty rooms — and joining a room with a topic shows "Topic: <text>" after the ack |
+| `/nick <name>` | anywhere | change your display name — the `Guest-` prefix is reserved case-insensitively ("The Guest- prefix is reserved."), names held by registered accounts are refused ("That name is held by an account.") except your own; roles follow the login, not the display name |
+| `/op <name>` | room | grant op status — founder or global admin only (ops cannot op: "You need to be the room owner."); targets resolve by display name or account login |
+| `/deop <name>` | room | revoke op status — same founder/global-admin gate; a global admin deopping the founder clears the founder record (supersession); "The founder cannot be deopped." guards self-deop |
+| `/kick <name>` | room | remove a member — op status or better ("You need op status in this room."); instant rejoin is possible: kick is attention, ban is the durable tool |
+| `/ban [<name>]` | room | op status or better to ban durably (account name + IP recorded, survives restart, same refusal); the bare form is the any-member view — account names verbatim, IP bans shown as "IP-banned (n)" to non-ops; there is no `/unban` |
+
+Rooms carry two role tiers — founder (`@`) and op (`+`), both
+visible as `/who` prefixes — and the role records are durable:
+they survive restarts and outlive empty rooms. `/op` and `/deop`
+are founder-or-global-admin only (ops cannot op). Server operators
+assigned via the `-admin` launcher flag are global admins, whose
+powers supersede room powers in any room.
 
 Chat: any non-`/` line while in a room is broadcast to all members
 (sender included), rendered as `[name] text`. The line needs a
@@ -90,6 +102,9 @@ account and per IP (5 strikes, escalating 30s → 15m blocks).
   that room.
 * **×** on a room tab — leave that room (mouse affordance; same
   `/part`).
+* **"Leave \<room\>" button** — at the top-right of each room
+  panel: leaves that room (issues `/part`), with the same focus
+  handoff as × and Delete.
 
 ## Build & Test
 
