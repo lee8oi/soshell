@@ -1,6 +1,9 @@
 package core
 
-import "strings"
+import (
+	"strconv"
+	"strings"
+)
 
 // Moderation commands (task 094; design/channel-ops §4–§6 as amended
 // by the owner 19 Dec): /kick, /ban (+ the bare any-member banlist
@@ -138,12 +141,28 @@ func init() {
 					return
 				}
 				b := c.Store.Ban(target)
-				parts := make([]string, 0, len(b.Names)+len(b.IPs))
-				parts = append(parts, b.Names...)
-				parts = append(parts, b.IPs...)
-				if len(parts) == 0 {
+				if len(b.Names) == 0 && len(b.IPs) == 0 {
 					c.Session.SendInfo(map[string]string{"Text": "No bans."})
 					return
+				}
+				// F4 (owner ruling 20 Dec: MASK): the any-member
+				// view shows account names verbatim — names were
+				// the transparency concern — but full IPs are
+				// op-or-better detail; non-op callers get the
+				// count form "IP-banned (n)" only. View shaping
+				// alone: the durable record, the /ban mutation
+				// path, and isBanned are untouched. Op-or-better
+				// view line shape unchanged (full detail for
+				// those who can act on it).
+				parts := make([]string, 0, len(b.Names)+1)
+				parts = append(parts, b.Names...)
+				if len(b.IPs) > 0 {
+					if c.isOpOrBetter(target) {
+						parts = append(parts, b.IPs...)
+					} else {
+						parts = append(parts,
+							"IP-banned ("+strconv.Itoa(len(b.IPs))+")")
+					}
 				}
 				c.Session.SendInfo(map[string]string{
 					"Text": "Banned: " + strings.Join(parts, ", ")})

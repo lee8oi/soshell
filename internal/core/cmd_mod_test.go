@@ -2,6 +2,7 @@ package core
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -241,5 +242,69 @@ func TestBanViewAnyMemberAndPermissions(t *testing.T) {
 	out = expectType(t, cA, MsgError)
 	if out.Data["Text"] != "No such member." {
 		t.Fatalf("ban nobody = %q", out.Data["Text"])
+	}
+}
+
+// TestBanListViewMasksIPsForNonOps (audit F4, owner ruling 20 Dec:
+// MASK): the any-member view shows account names verbatim but IP
+// bans as the count form "IP-banned (n)" — full addresses never
+// reach non-op members. Op-or-better (op + founder) view line shape
+// is unchanged; the empty room still reads "No bans."; the record
+// side (isBanned, /ban mutation) is untouched by view shaping.
+func TestBanListViewMasksIPsForNonOps(t *testing.T) {
+	srv, url, sessCh := orphanServer(t, func(sess *Session, store *UserStore) {})
+
+	cA, _, ctxA := dialJoin(t, url, sessCh, srv, "alpha", "alice", "10.0.0.1")
+	defer cA.Close()
+	cB, _, ctxB := dialJoin(t, url, sessCh, srv, "alpha", "bob", "10.0.0.2")
+	defer cB.Close()
+	cC, _, ctxC := dialJoin(t, url, sessCh, srv, "alpha", "carol", "10.0.0.3")
+	defer cC.Close()
+	cG, _, ctxG := dialJoin(t, url, sessCh, srv, "alpha", "", "10.0.0.4")
+	defer cG.Close()
+	if !srv.Store.AddOp("alpha", "bob") {
+		t.Fatal("AddOp(bob) = false")
+	}
+
+	// One account ban + two IP bans (recording is 094/098's
+	// coverage — this task is view shaping only).
+	srv.Store.AddBanEntry("alpha", "eve", "")
+	srv.Store.AddBanEntry("alpha", "", "10.9.8.7")
+	srv.Store.AddBanEntry("alpha", "", "10.9.8.8")
+
+	const masked = "Banned: eve, IP-banned (2)"
+	const full = "Banned: eve, 10.9.8.7, 10.9.8.8"
+	banView := func(ctx *Ctx, c *ws.Conn, room string) string {
+		t.Helper()
+		ctx.Dispatch("/ban", room)
+		return expectType(t, c, MsgInfo).Data["Text"]
+	}
+
+	// Non-op callers — guest AND plain authed member: names
+	// verbatim, IPs as count only, no address on the wire.
+	got := banView(ctxG, cG, "alpha")
+	if got != masked {
+		t.Fatalf("guest view = %q, want %q", got, masked)
+	}
+	if strings.Contains(got, "10.9") {
+		t.Fatalf("guest view leaked an IP: %q", got)
+	}
+	if got := banView(ctxC, cC, "alpha"); got != masked {
+		t.Fatalf("non-op member view = %q, want %q", got, masked)
+	}
+
+	// Op and founder: full detail, line shape unchanged.
+	if got := banView(ctxB, cB, "alpha"); got != full {
+		t.Fatalf("op view = %q, want %q", got, full)
+	}
+	if got := banView(ctxA, cA, "alpha"); got != full {
+		t.Fatalf("founder view = %q, want %q", got, full)
+	}
+
+	// Empty room: unchanged "No bans." for any member.
+	cE, _, ctxE := dialJoin(t, url, sessCh, srv, "gamma", "", "10.0.0.5")
+	defer cE.Close()
+	if got := banView(ctxE, cE, "gamma"); got != "No bans." {
+		t.Fatalf("empty view = %q, want %q", got, "No bans.")
 	}
 }
