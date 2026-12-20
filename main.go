@@ -72,13 +72,7 @@ func main() {
 		GlobalAdmins: globalAdmins,
 	}
 
-	mux := http.NewServeMux()
-	mux.Handle("GET /ws", http.HandlerFunc(srvCore.ServeWS))
-	mux.HandleFunc("GET /public/", func(w http.ResponseWriter, r *http.Request) {
-		// Serve static assets without listing directories.
-		http.StripPrefix("/public/", http.FileServer(http.Dir(*publicDir))).ServeHTTP(w, r)
-	})
-	mux.HandleFunc("GET /{$}", serveIndex(publicDir))
+	mux := buildMux(*publicDir, srvCore)
 
 	httpSrv := &http.Server{
 		Addr:              *addr,
@@ -116,6 +110,30 @@ func main() {
 	log.Print("bye")
 }
 
+// buildMux assembles the HTTP routes: the WS upgrade, the static
+// assets, and the index page.
+//
+// Cache-Control (task 102): static responses carry
+// "Cache-Control: no-cache" — revalidate on every load. Go's
+// FileServer/ServeFile already emit Last-Modified, so an unchanged
+// file costs a cheap 304; heuristic caching (the 16 Dec stale-mix
+// incident class: old cached client.html loading a new scripts.js)
+// is eliminated. Set unconditionally on everything under /public/
+// and the index — no per-asset list to maintain. no-cache (revalidate)
+// over no-store: navigation stays cheap. The /ws route is untouched —
+// no header leaks onto protocol responses.
+func buildMux(publicDir string, srvCore *core.Server) *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.Handle("GET /ws", http.HandlerFunc(srvCore.ServeWS))
+	mux.HandleFunc("GET /public/", func(w http.ResponseWriter, r *http.Request) {
+		// Serve static assets without listing directories.
+		w.Header().Set("Cache-Control", "no-cache")
+		http.StripPrefix("/public/", http.FileServer(http.Dir(publicDir))).ServeHTTP(w, r)
+	})
+	mux.HandleFunc("GET /{$}", serveIndex(&publicDir))
+	return mux
+}
+
 // serveIndex serves the client page, computed sockUrl included.
 func serveIndex(publicDir *string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -124,6 +142,7 @@ func serveIndex(publicDir *string) http.HandlerFunc {
 		// gateway (https://soshell.leeforest.dev) with no template
 		// gymnastics — the old wss://host:port hardcoding was an
 		// audit finding and a gateway incompatibility.
+		w.Header().Set("Cache-Control", "no-cache") // task 102: same rule as /public/
 		http.ServeFile(w, r, filepath.Join(*publicDir, "client.html"))
 	}
 }
