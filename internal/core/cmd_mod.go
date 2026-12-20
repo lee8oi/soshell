@@ -181,19 +181,12 @@ func init() {
 				c.Session.SendError("No such member.")
 				return
 			}
-			// Durable record: read-modify-write over copies so a
-			// concurrent writer's slice backing is never shared
-			// (Ban returns the stored slices by header).
-			b := c.Store.Ban(target)
-			names := append([]string(nil), b.Names...)
-			ips := append([]string(nil), b.IPs...)
-			if name != "" && !containsFold(names, name) {
-				names = append(names, name)
-			}
-			if ip != "" && !containsFold(ips, ip) {
-				ips = append(ips, ip)
-			}
-			c.Store.SetBan(target, roomBan{Names: names, IPs: ips})
+			// Durable record in ONE lock scope (audit F2): the
+			// old read-modify-write over Ban/SetBan lost a writer
+			// when two /ban ran concurrently (whole-value replace).
+			// Dedup: re-adding an existing name or ip is a no-op
+			// (same name twice = one entry).
+			c.Store.AddBanEntry(target, name, ip)
 
 			who := args[0]
 			if member != nil {

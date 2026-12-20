@@ -357,14 +357,28 @@ func (st *UserStore) SetTopic(room, text string) {
 
 // Ban returns room's durable ban set (zero value = none). The
 // container ships in v3; 094 builds the commands on top.
+//
+// The returned Names/IPs are FRESH copies (audit F3, copy-on-
+// return): the value never shares backing with the map, so callers
+// may hold it across later mutations. That guarantee holds only
+// while every mutator swaps in fresh slices — AddBanEntry does;
+// do NOT add an in-place mutator on the stored roomBan (the same
+// sharing class as audit F1, closed there by copy-on-write).
 func (st *UserStore) Ban(room string) roomBan {
 	st.mu.RLock()
 	defer st.mu.RUnlock()
-	return st.bans[room]
+	b := st.bans[room]
+	return roomBan{
+		Names: append([]string(nil), b.Names...),
+		IPs:   append([]string(nil), b.IPs...),
+	}
 }
 
 // SetBan replaces room's durable ban set (zero value clears —
-// explicit, never automatic). 094's mutator entry point.
+// explicit, never automatic). 094's mutator entry point; kept for
+// clears and tests. Additive changes go through AddBanEntry (one
+// lock scope — a whole-value replace cannot merge concurrent
+// writers).
 func (st *UserStore) SetBan(room string, b roomBan) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -376,6 +390,38 @@ func (st *UserStore) SetBan(room string, b roomBan) {
 	} else {
 		st.bans[room] = b
 	}
+	_ = st.persistLocked()
+}
+
+// AddBanEntry appends name and/or ip to room's durable ban set in a
+// SINGLE lock scope (audit F2): read, mutate with dedup, persistLocked.
+// This replaces the read-modify-write split at the /ban call-site
+// (Ban copy + SetBan whole-value replace), where two concurrent /ban
+// could each read the old set and lose one writer. Empty name or ip
+// is skipped (a guest ban records IP only; an offline account, name
+// only — the same resolution rules as before). Dedup: re-adding an
+// entry already present is a no-op — same name twice = one entry.
+// Fresh slices in, fresh slices out (Ban's copy-on-return contract);
+// persist only on an actual mutation.
+func (st *UserStore) AddBanEntry(room, name, ip string) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	cur := st.bans[room]
+	names := append([]string(nil), cur.Names...)
+	ips := append([]string(nil), cur.IPs...)
+	changed := false
+	if name != "" && !containsFold(names, name) {
+		names = append(names, name)
+		changed = true
+	}
+	if ip != "" && !containsFold(ips, ip) {
+		ips = append(ips, ip)
+		changed = true
+	}
+	if !changed {
+		return
+	}
+	st.bans[room] = roomBan{Names: names, IPs: ips}
 	_ = st.persistLocked()
 }
 
