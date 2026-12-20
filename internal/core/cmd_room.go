@@ -45,7 +45,7 @@ func init() {
 			// alert — Sev absent, default: joining is user intent
 			// and the refusal is its failure. Hub.Join itself
 			// stays total (resume relies on that).
-			if isBanned(c, room) {
+			if isBanned(c.Store, c.Session, room) {
 				c.Session.SendError("You are banned from " + room + ".")
 				return
 			}

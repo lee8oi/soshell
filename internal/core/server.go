@@ -733,6 +733,15 @@ func (srv *Server) keepalive(sess *Session, conn *ws.Conn, stop <-chan struct{})
 // unchanged; only the server-side timing moves, closing the brief
 // dual-live-token window (item 30) and keeping test t.TempDir
 // cleanup from racing persistLocked's CreateTemp.
+// restoreFail is one skipped room in handleResume's per-failure
+// emission (065 wire position: after the joined acks, before the
+// reissue) — an invalid stored name (notice) or a ban refusal
+// (alert, task 096).
+type restoreFail struct {
+	room   string
+	banned bool
+}
+
 func (srv *Server) handleResume(sess *Session, token string) {
 	reg := srv.Store.Tokens
 	if token == "" || reg == nil {
@@ -770,19 +779,43 @@ func (srv *Server) handleResume(sess *Session, token string) {
 	// mint reflects the restored set). Hub.Join is total: rooms that
 	// died (empty-GC/restart) are recreated; only a stored name that
 	// fails ValidRoom is a true restore failure (targeted notice
-	// after retirement, below).
+	// after retirement, below). Ban-checked rooms are skipped too
+	// (096, gate at the call site — never inside Hub.Join).
 	var rejoined []string
-	var failed []string
+	var failed []restoreFail
+	var banDropped []string
 	for _, room := range e.Rooms {
 		if room == "" {
 			continue // defensive: never stored; no notice
 		}
 		if !ValidRoom(room) {
-			failed = append(failed, room)
+			failed = append(failed, restoreFail{room: room})
+			continue
+		}
+		// Ban gate (096): the durable account+IP record decides,
+		// same check and semantics as /join — an offline ban
+		// (recorded after disconnect) no longer walks back in on
+		// reconnect. Skip the Join (Hub.Join stays total for
+		// everyone else) and surface in the per-failure position
+		// below. The token-set drop happens AFTER the loop: the
+		// removal itself shifts the stored slice in place and
+		// e.Rooms (from Verify) shares that backing array —
+		// mutating it mid-iteration would corrupt the remaining
+		// rooms. Partial restore stands: only this room is skipped.
+		if isBanned(srv.Store, sess, room) {
+			banDropped = append(banDropped, room)
+			failed = append(failed, restoreFail{room: room, banned: true})
 			continue
 		}
 		srv.Hub.Join(room, sess)
 		rejoined = append(rejoined, room)
+	}
+	// Resume-entry hygiene (096, F4 mirror): drop the refused rooms
+	// from the presented token's stored set so a mint-failure
+	// fallback (presented token stays bound) does not re-attempt
+	// every reconnect. Deferred past the iteration — see above.
+	for _, room := range banDropped {
+		reg.RemoveRoom(token, room)
 	}
 	// Retire tokens FIRST (item 47): mint the replacement, retire the
 	// presented token and the connect-mint, persist — all complete
@@ -812,14 +845,25 @@ func (srv *Server) handleResume(sess *Session, token string) {
 		srv.Hub.BroadcastTyped(room, Outbound{Type: MsgUserJoin, Data: map[string]string{
 			"Room": room, "User": u.Name}}, nil)
 	}
-	for _, room := range failed {
+	for _, f := range failed {
+		if f.banned {
+			// 096 copy decision: honest refusal, byte-identical
+			// to /join's ban line — one vocabulary, and the
+			// banned user learns the true reason instead of a
+			// vague retry-forever notice. Sev ABSENT = alert
+			// (flag-(b): restoring membership IS user intent;
+			// the refusal is its failure) — riding resume
+			// machinery does NOT demote it to notice.
+			sess.SendError("You are banned from " + f.room + ".")
+			continue
+		}
 		// Task 074: punctuation absorption — registry names are
 		// NOT ValidRoom-checked, so "bad name!" must not compose
 		// to "!." (endSentence lives in commands.go).
 		// Sev notice (090): a handled per-room restore outcome the
 		// user is informed about, not warned — the verdict set
 		// (joined acks / eviction / reissue) already landed.
-		sess.SendNotice(endSentence("Could not rejoin " + room))
+		sess.SendNotice(endSentence("Could not rejoin " + f.room))
 	}
 	if reissue != nil {
 		sess.sendEnqueue(*reissue)

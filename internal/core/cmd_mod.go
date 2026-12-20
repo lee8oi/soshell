@@ -34,29 +34,31 @@ func containsFold(list []string, s string) bool {
 	return false
 }
 
-// isBanned reports whether the calling session matches room's
-// durable ban set. Account-name path: the authenticated login, or
-// the display name (a guest presenting a banned account's name is
-// the impersonation the record exists to refuse). IP path: the
-// connection captured at upgrade — checked regardless of the name
-// presented, which is what keeps a renamed evader out. An empty IP
-// (harness sessions built outside ServeWS) never matches.
-func isBanned(c *Ctx, room string) bool {
-	b := c.Store.Ban(room)
+// isBanned reports whether sess matches room's durable ban set.
+// Account-name path: the authenticated login, or the display name
+// (a guest presenting a banned account's name is the impersonation
+// the record exists to refuse). IP path: the connection captured at
+// upgrade — checked regardless of the name presented, which is what
+// keeps a renamed evader out. An empty IP (harness sessions built
+// outside ServeWS) never matches. Takes store+session (not Ctx) so
+// the resume rejoin path (096, server.go handleResume) shares the
+// exact same check as /join.
+func isBanned(store *UserStore, sess *Session, room string) bool {
+	b := store.Ban(room)
 	if len(b.Names) == 0 && len(b.IPs) == 0 {
 		return false
 	}
-	if c.Session.User().Authenticated() {
-		if login := c.Session.LoginName(); login != "" &&
+	if sess.User().Authenticated() {
+		if login := sess.LoginName(); login != "" &&
 			containsFold(b.Names, login) {
 			return true
 		}
 	}
-	if name := c.Session.Name(); name != "" &&
+	if name := sess.Name(); name != "" &&
 		containsFold(b.Names, name) {
 		return true
 	}
-	if ip := c.Session.RemoteIP(); ip != "" &&
+	if ip := sess.RemoteIP(); ip != "" &&
 		containsFold(b.IPs, ip) {
 		return true
 	}
