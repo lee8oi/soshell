@@ -130,6 +130,25 @@ func (h *Hub) RoomMembers(room string) []string {
 	return names
 }
 
+// RoomMemberSessions returns room's members as sessions sorted by
+// display name — the same IRC alphabetical order as RoomMembers,
+// kept as a single snapshot so callers can inspect each session
+// (roles, task 095's /who rider) without per-name re-locking.
+// RoomMembers' bare-names semantics stay pinned for its existing
+// callers. Lock order: Hub.mu -> Session.mu (Name under the hub
+// lock, as RoomMembers/MemberByAny already do).
+func (h *Hub) RoomMemberSessions(room string) []*Session {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	set := h.rooms[room]
+	out := make([]*Session, 0, len(set))
+	for s := range set {
+		out = append(out, s)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name() < out[j].Name() })
+	return out
+}
+
 // RoomCount returns the number of members in room.
 func (h *Hub) RoomCount(room string) int {
 	h.mu.Lock()

@@ -166,14 +166,39 @@ func init() {
 					return
 				}
 			}
-			names := strings.Join(c.Hub.RoomMembers(room), ", ")
+			// Role rider (095): map the snapshot — guest (no
+			// login) and recordless members stay bare; the
+			// founder's account reads "@"; an op's reads "+".
+			// Keyed to STORE records only (never isOpOrBetter /
+			// isGlobalAdmin): a global admin holding no room
+			// record lists plain, powers invisible until
+			// exercised (owner ruling 19 Dec). Founder wins "@"
+			// if both records somehow apply. Sorted by display
+			// name in the snapshot — IRC order preserved; the
+			// prefix never reorders. Wire unchanged.
+			founder := c.Store.Founder(room)
+			sessions := c.Hub.RoomMemberSessions(room)
+			names := make([]string, 0, len(sessions))
+			for _, m := range sessions {
+				name := m.Name()
+				if login := m.LoginName(); login != "" {
+					switch {
+					case founder == login:
+						name = "@" + name
+					case c.Store.IsOp(room, login):
+						name = "+" + name
+					}
+				}
+				names = append(names, name)
+			}
+			joined := strings.Join(names, ", ")
 			// Room rides the info frame ONLY at this bare-arg
 			// emission when the tag was honored (ruling §1) —
 			// never auto-attached inside SendInfo.
 			if tagged {
-				c.Session.SendInfo(map[string]string{"In room": names, "Room": room})
+				c.Session.SendInfo(map[string]string{"In room": joined, "Room": room})
 			} else {
-				c.Session.SendInfo(map[string]string{"In room": names})
+				c.Session.SendInfo(map[string]string{"In room": joined})
 			}
 		},
 	})
