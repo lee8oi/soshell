@@ -96,6 +96,15 @@ func (r *TokenRegistry) Mint(name string, auth bool, rooms []string) (string, er
 // Verify looks up token. On success it slides the expiry window and
 // returns the entry. Expired entries are evicted (and persisted) and
 // reported as absent.
+//
+// The returned entry's Rooms slice SHARES the registry's backing
+// array (struct copy, header only). That is safe ONLY because every
+// Rooms mutator is copy-on-write (audit F1): the shared array is
+// never written after entry creation — Mint deep-copies its input,
+// load() adopts fresh unmarshal slices, AddRoom/RemoveRoom swap in
+// fresh slices. Do NOT add an in-place Rooms mutator; a persistLocked
+// marshal reads this backing under st.mu alone after snapshot()
+// releases r.mu.
 func (r *TokenRegistry) Verify(token string) (ResumeEntry, bool) {
 	key := hashToken(token)
 	r.mu.Lock()
@@ -137,7 +146,14 @@ func (r *TokenRegistry) AddRoom(token, room string) {
 			return
 		}
 	}
-	e.Rooms = append(e.Rooms, room)
+	// Copy-on-write (audit F1): append into a FRESH slice — never
+	// extend the live shared backing, which Verify copies and an
+	// in-flight persistLocked marshal (snapshot headers released
+	// r.mu before json.Marshal reads them) may still reference.
+	rooms := make([]string, 0, len(e.Rooms)+1)
+	rooms = append(rooms, e.Rooms...)
+	rooms = append(rooms, room)
+	e.Rooms = rooms
 	r.entries[key] = e
 	r.mu.Unlock()
 	// Task 075 (fresh-eyes F1): membership mutations are durable.
@@ -170,7 +186,18 @@ func (r *TokenRegistry) RemoveRoom(token, room string) {
 	removed := false
 	for i, rm := range e.Rooms {
 		if rm == room {
-			e.Rooms = append(e.Rooms[:i], e.Rooms[i+1:]...)
+			// Copy-on-write (audit F1): build a FRESH slice
+			// excluding i — never shift the live backing array
+			// in place. The old backing stays read-only for any
+			// Verify copy and for a persistLocked marshal whose
+			// snapshot already released r.mu (the production-
+			// reachable race this closes: mutate under r.mu vs
+			// marshal under st.mu, no shared mutex across the
+			// window).
+			rooms := make([]string, 0, len(e.Rooms)-1)
+			rooms = append(rooms, e.Rooms[:i]...)
+			rooms = append(rooms, e.Rooms[i+1:]...)
+			e.Rooms = rooms
 			r.entries[key] = e
 			removed = true
 			break
