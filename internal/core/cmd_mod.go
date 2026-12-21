@@ -124,6 +124,19 @@ func init() {
 				c.Session.SendError("No such member.")
 				return
 			}
+			// Founder protection (sweep A3): mirror /deop's guard
+			// — an op cannot kick the room founder; the global
+			// admin's supersession is the sole exception. The
+			// durable record decides; a founderless room's empty
+			// record never matches. Guests hold no login, so they
+			// can never be the founder.
+			if f := c.Store.Founder(target); f != "" &&
+				member.LoginName() != "" &&
+				strings.EqualFold(f, member.LoginName()) &&
+				!c.isGlobalAdmin() {
+				c.Session.SendError("The founder cannot be kicked.")
+				return
+			}
 			if !ejectMember(c, target, member,
 				"kicked by "+c.Session.Name()) {
 				c.Session.SendError("No such member.")
@@ -206,6 +219,16 @@ func init() {
 			}
 			if name == "" && ip == "" {
 				c.Session.SendError("No such member.")
+				return
+			}
+			// Founder protection (sweep A3): same guard as /kick,
+			// covering BOTH target shapes — the live member's
+			// login (name carries it above) and the offline
+			// known-account branch (name = args[0]). Global
+			// admin may still ban the founder.
+			if f := c.Store.Founder(target); f != "" && name != "" &&
+				strings.EqualFold(f, name) && !c.isGlobalAdmin() {
+				c.Session.SendError("The founder cannot be banned.")
 				return
 			}
 			// Durable record in ONE lock scope (audit F2): the
