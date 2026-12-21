@@ -29,12 +29,19 @@ const (
 	testReadWait   = testPingEvery + testPongWindow
 )
 
-// TestMain installs fast keepalive timings package-wide. Core
+// TestMain installs fast keepalive timings package-wide, plus an
+// effectively unlimited default COMMAND floor (sweep B1): the wire
+// suite runs every session from 127.0.0.1 against one shared
+// per-IP bucket, and the suite dispatches far more than burst 8
+// commands — the real default would throttle unrelated tests. Core
 // functional tests exchange messages immediately (every data frame
 // refreshes the deadline), so the 200ms reap window only affects
-// deliberately idle sessions in the keepalive tests.
+// deliberately idle sessions in the keepalive tests. The command
+// floor's behavior is pinned by direct-ctx tests that inject their
+// own limiter instance.
 func TestMain(m *testing.M) {
 	pingEvery, pongWindow, readWait = testPingEvery, testPongWindow, testReadWait
+	defaultCommandLimiter = NewChatLimiter(1<<20, time.Hour)
 	os.Exit(m.Run())
 }
 

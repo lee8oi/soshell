@@ -448,6 +448,11 @@ type Server struct {
 	// (burst 5, refill 1 per 2s).
 	ChatLimiter *ChatLimiter
 
+	// CommandLimiter throttles COMMANDS per session and per remote
+	// IP (sweep B1 — bounds the mutator/persist amplification).
+	// Nil selects the package default (burst 8, refill 1 per 1s).
+	CommandLimiter *ChatLimiter
+
 	// GlobalAdmins is the set of server-operator account names
 	// (lowercase; task 092, owner amendment 1): configured at
 	// startup from the -admin flag — a server-config act, never
@@ -563,6 +568,7 @@ func (srv *Server) ServeWS(w http.ResponseWriter, r *http.Request) {
 	ctx.RemoteIP = ip
 	ctx.LoginLimiter = srv.loginLimiter()
 	ctx.ChatLimiter = srv.chatLimiter()
+	ctx.CommandLimiter = srv.commandLimiter()
 	ctx.GlobalAdmins = srv.GlobalAdmins
 
 	srv.track(sess)

@@ -204,3 +204,29 @@ func (srv *Server) chatLimiter() *ChatLimiter {
 	}
 	return defaultChatLimiter
 }
+
+// defaultCommandLimiter is the production COMMAND floor (sweep B1)
+// when a Server does not configure one: burst 8 — one full
+// MaxRooms multi-join fits a single bucket — refilling one token per
+// second. Chosen numbers (084 precedent: record them): tighter
+// cadence than chat's 2s because every gated command can trigger a
+// full persistLocked (marshal + temp file + rename under store.mu)
+// where a chat line is memory-only broadcast; the per-IP bucket
+// bounds aggregate write amplification per address. Same burst for
+// the session and IP buckets (ChatLimiter's single-parameter shape;
+// NAT households share the IP allowance — the same accepted stance
+// as the chat floor). TestMain swaps this for an effectively
+// unlimited instance so the wire suite (every session from
+// 127.0.0.1) is not throttled by one shared address bucket; the
+// floor's behavior is pinned by direct-ctx tests that inject their
+// own instance.
+var defaultCommandLimiter = NewChatLimiter(8, time.Second)
+
+// commandLimiter returns the server's configured command limiter or
+// the package default.
+func (srv *Server) commandLimiter() *ChatLimiter {
+	if srv.CommandLimiter != nil {
+		return srv.CommandLimiter
+	}
+	return defaultCommandLimiter
+}

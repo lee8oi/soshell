@@ -54,6 +54,12 @@ type Ctx struct {
 	// limiter, while direct-ctx tests default to unlimited.
 	ChatLimiter *ChatLimiter
 
+	// CommandLimiter applies the command floor (sweep B1): a
+	// separate ChatLimiter instance with its own buckets — a
+	// command flood never consumes chat tokens and vice versa.
+	// Nil disables limiting (direct-ctx tests default unlimited).
+	CommandLimiter *ChatLimiter
+
 	// GlobalAdmins is the set of server-operator account names
 	// (lowercase; task 092) — configured by server flag, never
 	// chat-mutable. Nil = no operators. ServeWS wires it.
@@ -67,6 +73,10 @@ type Ctx struct {
 	// episode flag. Only the handler goroutine touches it (Dispatch
 	// → ChatLimiter.Allow is the sole caller), so it needs no lock.
 	chatBucket bucket
+
+	// cmdBucket is this session's command-rate bucket (sweep B1) —
+	// same ownership rule as chatBucket: handler goroutine only.
+	cmdBucket bucket
 
 	mu       sync.Mutex // guards promptCh
 	promptCh chan string
@@ -133,6 +143,19 @@ func (c *Ctx) CloseDrain() {
 // keep their own validation and never reach this check.
 const maxChatRunes = 1000
 
+// readOnlyCommands bypass the command floor (sweep B1): these
+// perform no store writes and no hub mutation — /help and /version
+// read static state, /who and /rooms read the hub, /clear is a
+// session-local view reset — so they cannot drive the persistLocked
+// amplification the floor exists to stop, and throttling reads
+// would punish the legitimate user mid-interaction (help-seeking
+// during a flood). Chosen over a per-command struct flag: the
+// registry's Command shape and the help/registry pins stay
+// untouched, and the set lives beside the floor that consumes it.
+var readOnlyCommands = map[string]bool{
+	"help": true, "who": true, "rooms": true, "version": true, "clear": true,
+}
+
 // Dispatch interprets one inbound line. Lines beginning with "/" are
 // commands (room-agnostic — they resolve rooms from their own args);
 // everything else is chat when in a room, targeted by the envelope's
@@ -196,11 +219,29 @@ func (c *Ctx) Dispatch(line, room string) {
 	}
 
 	cmdName := strings.TrimPrefix(args[0], "/")
+	lower := strings.ToLower(cmdName)
+	// Command abuse floor (sweep B1): every gated command can
+	// trigger a full persistLocked, so commands get their own
+	// session + IP token bucket (separate limiter instance — no
+	// cross-talk with chat tokens). Placed BEFORE the table lookup
+	// so both the lobby and chat tables (and unknown-command spam)
+	// are covered. Read-only commands bypass (no store writes or
+	// hub mutation — the amplification the floor exists to stop;
+	// throttling reads would punish the legitimate user
+	// mid-interaction). Nil limiter = unlimited (direct-ctx tests).
+	if !readOnlyCommands[lower] && c.CommandLimiter != nil {
+		if ok, notice := c.CommandLimiter.Allow(&c.cmdBucket, c.RemoteIP); !ok {
+			if notice {
+				c.Session.SendError("You're sending commands too quickly. Slow down.")
+			}
+			return
+		}
+	}
 	table := lobbyCommands
 	if inRoom {
 		table = chatCommands
 	}
-	cmd, ok := table[strings.ToLower(cmdName)]
+	cmd, ok := table[lower]
 	if !ok {
 		c.Session.SendError("Command not found: " + cmdName)
 		return
