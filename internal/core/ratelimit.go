@@ -230,3 +230,75 @@ func (srv *Server) commandLimiter() *ChatLimiter {
 	}
 	return defaultCommandLimiter
 }
+
+// --- Connection floor (sweep B2) ---
+
+// ConnectLimiter bounds WebSocket upgrades per remote IP (sweep B2):
+// every connect mints a resume token and persists the whole store,
+// so socket-level churn is the persist-amplification source. Per-IP
+// only — no session exists yet at the gate — using the same `bucket`
+// refill machinery as the chat/command floors. In-memory like every
+// other limiter here (a restart clears the state — accepted stance,
+// same trade as the login Limiter).
+type ConnectLimiter struct {
+	mu    sync.Mutex
+	burst int
+	every time.Duration
+	ips   map[string]*bucket
+	now   func() time.Time // injectable for tests
+}
+
+// NewConnectLimiter builds a limiter granting burst connects per IP,
+// refilling one token per every.
+func NewConnectLimiter(burst int, every time.Duration) *ConnectLimiter {
+	return &ConnectLimiter{
+		burst: burst,
+		every: every,
+		ips:   map[string]*bucket{},
+		now:   time.Now,
+	}
+}
+
+// Allow consumes one connect token for ip, reporting whether the
+// upgrade may proceed. No episode flag: the rejection is an HTTP
+// 429 at the gate, not a chat-line error that could storm.
+func (cl *ConnectLimiter) Allow(ip string) bool {
+	cl.mu.Lock()
+	defer cl.mu.Unlock()
+	now := cl.now()
+	b, exists := cl.ips[ip]
+	if !exists {
+		b = &bucket{}
+		cl.ips[ip] = b
+	}
+	b.refill(now, cl.burst, cl.every)
+	if b.tokens >= 1 {
+		b.tokens--
+		return true
+	}
+	return false
+}
+
+// defaultConnectLimiter is the production connect policy when a
+// Server does not configure one: burst 10, refill 1 per 5s. Numbers
+// (084 precedent — record them): burst 10 absorbs a household-behind-
+// one-NAT reconnecting together (every browser is one socket) and a
+// post-deploy reconnect of a whole page set; 1 per 5s (12/min
+// sustained) still bounds an attacker's mint+persist rate per
+// address to something tiny while staying far above any legitimate
+// refresh cadence. Reconnect storms after a server blip are the
+// main legit burst — 10 covers them without lockout. TestMain swaps
+// this for an effectively unlimited instance so the wire suite
+// (every dial from 127.0.0.1) is not throttled by one shared
+// address bucket; the floor's behavior is pinned by an in-package
+// test that injects its own instance.
+var defaultConnectLimiter = NewConnectLimiter(10, 5*time.Second)
+
+// connectLimiter returns the server's configured connect limiter or
+// the package default.
+func (srv *Server) connectLimiter() *ConnectLimiter {
+	if srv.ConnectLimiter != nil {
+		return srv.ConnectLimiter
+	}
+	return defaultConnectLimiter
+}

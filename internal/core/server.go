@@ -453,6 +453,11 @@ type Server struct {
 	// Nil selects the package default (burst 8, refill 1 per 1s).
 	CommandLimiter *ChatLimiter
 
+	// ConnectLimiter bounds WebSocket upgrades per remote IP (sweep
+	// B2 — the connect path mints a token and persists the store).
+	// Nil selects the package default (burst 10, refill 1 per 5s).
+	ConnectLimiter *ConnectLimiter
+
 	// GlobalAdmins is the set of server-operator account names
 	// (lowercase; task 092, owner amendment 1): configured at
 	// startup from the -admin flag — a server-config act, never
@@ -553,6 +558,18 @@ func (srv *Server) ServeWS(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "origin not allowed", http.StatusForbidden)
 		return
 	}
+	// Connection floor (sweep B2): keyed on the SAME remoteIP the
+	// session and every other limiter use (the trust-proxy question
+	// B9 is unchanged — whatever remoteIP returns is the key).
+	// Rejected at the HTTP layer BEFORE ws.Upgrade: no session, no
+	// token mint, no store persist — the stronger stop (a client
+	// that passes this gate and then floods commands is already
+	// bounded by 108's floor).
+	ip := remoteIP(r, srv.TrustProxy)
+	if !srv.connectLimiter().Allow(ip) {
+		http.Error(w, "too many connections", http.StatusTooManyRequests)
+		return
+	}
 	conn, err := ws.Upgrade(w, r)
 	if err != nil {
 		if he, ok := err.(ws.HandshakeError); ok {
@@ -563,7 +580,6 @@ func (srv *Server) ServeWS(w http.ResponseWriter, r *http.Request) {
 
 	sess := NewSession(conn, NewGuest())
 	ctx := NewCtx(sess, srv.Hub, srv.Store)
-	ip := remoteIP(r, srv.TrustProxy)
 	sess.remoteIP = ip // 094: ban record + join check read the session's copy
 	ctx.RemoteIP = ip
 	ctx.LoginLimiter = srv.loginLimiter()

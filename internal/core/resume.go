@@ -16,6 +16,16 @@ const tokenTTL = 7 * 24 * time.Hour
 // tokenEntropy is 256 bits of crypto/rand per token.
 const tokenEntropy = 32
 
+// defaultTokenCap bounds the registry's entry map (sweep B2):
+// 4,096 tokens is an order of magnitude above any realistic live
+// count for this deployment (each live connection holds one token,
+// resumed sessions one — hundreds of concurrent users = hundreds of
+// entries) while capping the unbounded 7-day-TTL growth from orphan
+// connect-mints. Unexported registry field carries the value so
+// tests can inject a tiny cap directly (no exported API); zero
+// falls back to this default.
+const defaultTokenCap = 4096
+
 // ResumeEntry is the identity a resume token restores.
 type ResumeEntry struct {
 	Name   string    `json:"name"`
@@ -46,15 +56,20 @@ type TokenRegistry struct {
 	entries map[string]ResumeEntry
 	store   *UserStore // persistence owner; may be nil in unit tests
 	now     func() time.Time
+	// entryCap bounds entries (sweep B2): Mint evicts the
+	// soonest-expiring entry when full. Zero = defaultTokenCap.
+	// Tests set a small value directly (same package).
+	entryCap int
 }
 
 // newTokenRegistry builds a registry over store (nil allowed for tests
 // that exercise pure logic).
 func newTokenRegistry(store *UserStore) *TokenRegistry {
 	return &TokenRegistry{
-		entries: map[string]ResumeEntry{},
-		store:   store,
-		now:     time.Now,
+		entries:  map[string]ResumeEntry{},
+		store:    store,
+		now:      time.Now,
+		entryCap: defaultTokenCap,
 	}
 }
 
@@ -70,6 +85,16 @@ func hashToken(token string) string {
 // and returns the raw b64url token. Minting replaces nothing: callers
 // wanting single-active-token semantics must Delete the previous token
 // first. The rooms slice is copied (callers pass session snapshots).
+//
+// Registry bound (sweep B2): at entryCap the insert evicts the
+// SOONEST-EXPIRING entry first — a truly stale token loses nothing
+// (it would die on the next sweep anyway) and soonest-expiry keeps a
+// freshly-minted, actively-used token from being the victim (the map
+// has no insertion order to lean on). Eviction happens in the SAME
+// critical section as the insert; the existing single persist then
+// captures the post-eviction state (no second write). Eviction drops
+// the token: that user just loses resume and reconnects as guest —
+// the accepted posture for an over-cap registry.
 func (r *TokenRegistry) Mint(name string, auth bool, rooms []string) (string, error) {
 	raw := make([]byte, tokenEntropy)
 	if _, err := cryptorand.Read(raw); err != nil {
@@ -85,6 +110,23 @@ func (r *TokenRegistry) Mint(name string, auth bool, rooms []string) (string, er
 		Expiry: r.now().Add(tokenTTL),
 	}
 	r.mu.Lock()
+	limit := r.entryCap
+	if limit <= 0 {
+		limit = defaultTokenCap
+	}
+	if len(r.entries) >= limit {
+		var victim string
+		var victimExpiry time.Time
+		first := true
+		for k, ent := range r.entries {
+			if first || ent.Expiry.Before(victimExpiry) {
+				victim, victimExpiry, first = k, ent.Expiry, false
+			}
+		}
+		if victim != "" {
+			delete(r.entries, victim)
+		}
+	}
 	r.entries[hashToken(token)] = e
 	r.mu.Unlock()
 	if err := r.persist(); err != nil {
