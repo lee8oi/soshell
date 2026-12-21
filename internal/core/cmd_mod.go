@@ -115,7 +115,11 @@ func init() {
 				c.Session.SendError("You need op status in this room.")
 				return
 			}
-			member := findMember(c, target, args[0])
+			member, ambiguous := findMember(c, target, args[0])
+			if ambiguous {
+				c.Session.SendError("Ambiguous name. Use the account name.")
+				return
+			}
 			if member == nil {
 				c.Session.SendError("No such member.")
 				return
@@ -184,7 +188,11 @@ func init() {
 				c.Session.SendError("You need op status in this room.")
 				return
 			}
-			member := findMember(c, target, args[0])
+			member, ambiguous := findMember(c, target, args[0])
+			if ambiguous {
+				c.Session.SendError("Ambiguous name. Use the account name.")
+				return
+			}
 			var name, ip string
 			if member != nil {
 				if member.User().Authenticated() {

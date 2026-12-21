@@ -156,24 +156,48 @@ func (h *Hub) RoomCount(room string) int {
 	return len(h.rooms[room])
 }
 
-// MemberByAny returns a live member of room whose display name or
-// (for authenticated members) account login matches name,
-// case-insensitive — the /op // /deop target resolver (task 092).
-// First match wins; duplicate displays are a guest-cosmetic edge
-// (accepted). Lock order: Hub.mu -> Session.mu (Name/LoginName).
-func (h *Hub) MemberByAny(room, name string) *Session {
+// MemberByAny resolves name to a live member of room — the target
+// resolver for /op, /deop, /kick and /ban (security sweep A1,
+// EXPLOITABLE before this rewrite: first match in map iteration
+// order let a guest display shadow an account login, so /ban could
+// IP-ban the guest and leave the account unbanned, or any action
+// could mis-target). Resolution: an EXACT account-login match wins
+// outright — a guest display can never beat an authenticated login.
+// With no login match, a SINGLE display match resolves as before
+// (byte-identical); two or more display matches are AMBIGUOUS —
+// reported as (nil, true) and never picked arbitrarily. Several
+// sessions of the same account are one identity: the first login
+// match returns. Lock order: Hub.mu -> Session.mu (Name/LoginName).
+func (h *Hub) MemberByAny(room, name string) (*Session, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	var loginMatch, displayMatch *Session
+	displayMatches := 0
 	for s := range h.rooms[room] {
-		if strings.EqualFold(s.Name(), name) {
-			return s
-		}
 		if s.User().Authenticated() &&
 			strings.EqualFold(s.LoginName(), name) {
-			return s
+			if loginMatch == nil {
+				loginMatch = s
+			}
+			continue // same-account sessions: one identity
+		}
+		if strings.EqualFold(s.Name(), name) {
+			displayMatches++
+			if displayMatch == nil {
+				displayMatch = s
+			}
 		}
 	}
-	return nil
+	if loginMatch != nil {
+		return loginMatch, false
+	}
+	if displayMatches == 1 {
+		return displayMatch, false
+	}
+	if displayMatches > 1 {
+		return nil, true
+	}
+	return nil, false
 }
 
 // Rooms lists room names with non-zero membership.

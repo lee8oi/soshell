@@ -72,10 +72,12 @@ func resolveRoleRoom(c *Ctx, room, usage string) (string, bool) {
 	return "", false
 }
 
-// findMember resolves an /op target to a live member of room by
-// display name or account login (case-insensitive; first match —
-// duplicate displays are a guest-cosmetic edge, accepted).
-func findMember(c *Ctx, room, name string) *Session {
+// findMember resolves an /op /deop /kick /ban target to a live
+// member of room (case-insensitive): exact account login first,
+// then a single display match. ambiguous=true (with a nil session)
+// means several display matches compete and no login matched — the
+// caller sends the refusal (security sweep A1).
+func findMember(c *Ctx, room, name string) (*Session, bool) {
 	return c.Hub.MemberByAny(room, name)
 }
 
@@ -97,7 +99,11 @@ func init() {
 				c.Session.SendError("You need to be the room owner.")
 				return
 			}
-			member := findMember(c, target, args[0])
+			member, ambiguous := findMember(c, target, args[0])
+			if ambiguous {
+				c.Session.SendError("Ambiguous name. Use the account name.")
+				return
+			}
 			if member == nil {
 				c.Session.SendError("No such member.")
 				return
@@ -142,13 +148,16 @@ func init() {
 			// Resolve the target's ACCOUNT: the durable founder
 			// record (present or absent — deop must reach a stale
 			// founder), else a live member's login, else the op
-			// record itself (deop an absent op by account name).
+			// record itself (deop an absent op by account name —
+			// account-keyed paths run regardless of any display
+			// ambiguity in the room; A1 changes live-member
+			// resolution only).
+			m, ambiguous := findMember(c, target, args[0])
 			var login string
 			if f := c.Store.Founder(target); f != "" &&
 				strings.EqualFold(f, args[0]) {
 				login = f
-			} else if m := findMember(c, target, args[0]); m != nil &&
-				m.User().Authenticated() {
+			} else if m != nil && m.User().Authenticated() {
 				login = m.LoginName()
 			} else {
 				for _, op := range c.Store.OpList(target) {
@@ -159,7 +168,11 @@ func init() {
 				}
 			}
 			if login == "" {
-				if m := findMember(c, target, args[0]); m != nil {
+				if ambiguous {
+					c.Session.SendError("Ambiguous name. Use the account name.")
+					return
+				}
+				if m != nil {
 					// Present but not role-bearing: plain notice.
 					c.Session.SendInfo(map[string]string{
 						"Text": m.Name() + " is not an op."})
