@@ -411,12 +411,29 @@ func (s *Session) mintResumeToken(reg *TokenRegistry) *Outbound {
 }
 
 // issueResumeToken mints a token for the session's current identity and
-// room, binds it, and sends the outbound resume frame. Best-effort: on
-// persistence failure the session simply continues without a token.
+// room, retires the session's PREVIOUS token, binds the new one, and
+// sends the outbound resume frame. Sweep B7: retirement keeps ONE live
+// token per session — without it the connect mint outlives a /login
+// reissue (both resumable on the sliding 7-day TTL) and /logout's
+// delete of the current token leaves the predecessor orphaned.
+// Retirement runs only after a SUCCESSFUL mint and BEFORE the frame
+// goes out (item-47 discipline, same as handleResume): on persistence
+// failure the old token stays bound and live (a live token beats a
+// dead one — mintResumeToken's fallback). The registry itself still
+// replaces nothing (resume.go Mint): deletion is the caller's job,
+// and this is the caller for connect and /login. handleResume keeps
+// its own retirement and does not come through here.
+// Best-effort: on failure the session simply continues without a token.
 func (s *Session) issueResumeToken(reg *TokenRegistry) {
-	if f := s.mintResumeToken(reg); f != nil {
-		s.sendEnqueue(*f)
+	old := s.resumeTokenOf()
+	f := s.mintResumeToken(reg)
+	if f == nil {
+		return
 	}
+	if after := s.resumeTokenOf(); old != "" && old != after {
+		reg.Delete(old)
+	}
+	s.sendEnqueue(*f)
 }
 
 // Server owns the shared infrastructure and exposes the HTTP
