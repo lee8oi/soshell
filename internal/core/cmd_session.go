@@ -50,12 +50,29 @@ func init() {
 				c.Session.SendInfo(map[string]string{"Usage": "/register <name>"})
 				return
 			}
+			// Sweep B3: throttle at command entry, BEFORE the first
+			// prompt — a blocked attempt must never reach any prompt
+			// step (or the bcrypt path behind it). Same limiter
+			// instance, keys, and refusal copy as /login by design:
+			// five failed /register attempts also block this IP's
+			// /login (shared ip: key — the same keyed-limiter stance
+			// B4 accepted for login).
+			ip := c.RemoteIP
+			acctKey := "acct:" + strings.ToLower(args[0])
+			ipKey := "ip:" + ip
+			lim := c.LoginLimiter
+			if !lim.Allow(acctKey) || !lim.Allow(ipKey) {
+				c.Session.SendError("Too many failed attempts. Try again later.")
+				return
+			}
 			name := args[0]
 			email, ok := c.Prompt("Enter your email address:")
 			if !ok {
 				return
 			}
 			if !ValidEmail(email) {
+				lim.Fail(acctKey)
+				lim.Fail(ipKey)
 				c.Session.SendError("Bad email address.")
 				return
 			}
@@ -64,6 +81,8 @@ func init() {
 				return
 			}
 			if !ValidPassword(pass1) {
+				lim.Fail(acctKey)
+				lim.Fail(ipKey)
 				c.Session.SendError("Password must be 8 to 72 characters long.")
 				return
 			}
@@ -72,13 +91,19 @@ func init() {
 				return
 			}
 			if pass1 != pass2 {
+				lim.Fail(acctKey)
+				lim.Fail(ipKey)
 				c.Session.SendError("Failed! Passwords did not match.")
 				return
 			}
 			if err := c.Store.Register(name, pass1, email); err != nil {
+				lim.Fail(acctKey)
+				lim.Fail(ipKey)
 				c.Session.SendError(err.Error())
 				return
 			}
+			lim.Success(acctKey)
+			lim.Success(ipKey)
 			c.Session.SendMessage("system", "User account created (don't forget your password!)")
 		},
 	})
