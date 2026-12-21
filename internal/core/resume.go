@@ -20,7 +20,7 @@ const tokenEntropy = 32
 type ResumeEntry struct {
 	Name   string    `json:"name"`
 	Auth   bool      `json:"auth"`
-	Rooms  []string  `json:"rooms,omitempty"` // join-ordered, cap MaxRooms
+	Rooms  []string  `json:"rooms,omitempty"` // join-ordered; capped at MaxRooms by handleResume's resume gate (sweep B5)
 	Expiry time.Time `json:"expiry"`
 }
 
@@ -128,7 +128,9 @@ func (r *TokenRegistry) Verify(token string) (ResumeEntry, bool) {
 // idempotent). Called by /connect so a later resume rejoins it. No
 // cap here: writes derive from session membership, which /connect
 // caps at MaxRooms (task 065 open-question note — no silent
-// truncation at the registry layer).
+// truncation at the registry layer); resume-side membership is
+// capped by handleResume's gate (sweep B5), so stored sets fed by
+// either writer stay within MaxRooms.
 func (r *TokenRegistry) AddRoom(token, room string) {
 	if token == "" || r == nil || room == "" {
 		return

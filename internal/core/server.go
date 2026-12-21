@@ -735,11 +735,14 @@ func (srv *Server) keepalive(sess *Session, conn *ws.Conn, stop <-chan struct{})
 // cleanup from racing persistLocked's CreateTemp.
 // restoreFail is one skipped room in handleResume's per-failure
 // emission (065 wire position: after the joined acks, before the
-// reissue) — an invalid stored name (notice) or a ban refusal
-// (alert, task 096).
+// reissue) — an invalid stored name (notice), a ban refusal (alert,
+// task 096), or an over-cap refusal (notice, sweep B5). The two
+// bools are mutually exclusive by construction: the ban gate runs
+// first and continues.
 type restoreFail struct {
-	room   string
-	banned bool
+	room    string
+	banned  bool
+	overCap bool
 }
 
 func (srv *Server) handleResume(sess *Session, token string) {
@@ -780,10 +783,12 @@ func (srv *Server) handleResume(sess *Session, token string) {
 	// died (empty-GC/restart) are recreated; only a stored name that
 	// fails ValidRoom is a true restore failure (targeted notice
 	// after retirement, below). Ban-checked rooms are skipped too
-	// (096, gate at the call site — never inside Hub.Join).
+	// (096, gate at the call site — never inside Hub.Join), and the
+	// MaxRooms cap is enforced here as well (sweep B5 — same
+	// call-site discipline; Hub.Join stays total).
 	var rejoined []string
 	var failed []restoreFail
-	var banDropped []string
+	var tokenDropped []string
 	for _, room := range e.Rooms {
 		if room == "" {
 			continue // defensive: never stored; no notice
@@ -795,26 +800,41 @@ func (srv *Server) handleResume(sess *Session, token string) {
 		// Ban gate (096): the durable account+IP record decides,
 		// same check and semantics as /join — an offline ban
 		// (recorded after disconnect) no longer walks back in on
-		// reconnect. Skip the Join (Hub.Join stays total for
-		// everyone else) and surface in the per-failure position
-		// below. The token-set drop happens AFTER the loop: the
-		// removal itself shifts the stored slice in place and
-		// e.Rooms (from Verify) shares that backing array —
-		// mutating it mid-iteration would corrupt the remaining
-		// rooms. Partial restore stands: only this room is skipped.
+		// reconnect. Runs BEFORE the cap gate so a room that is
+		// both banned and over-cap keeps the honest ban refusal.
+		// Skip the Join (Hub.Join stays total for everyone else)
+		// and surface in the per-failure position below.
 		if isBanned(srv.Store, sess, room) {
-			banDropped = append(banDropped, room)
+			tokenDropped = append(tokenDropped, room)
 			failed = append(failed, restoreFail{room: room, banned: true})
+			continue
+		}
+		// Cap gate (sweep B5): the LIVE count decides — a fresh
+		// resume starts at 0 and grows as the loop joins; a
+		// session that presented a resume AFTER joining rooms
+		// (server.go's resume path is reachable any time) starts
+		// wherever it is. Re-joins of rooms already held are
+		// idempotent (count does not grow) and MUST pass the
+		// gate — skipping them would drop a legitimately-held
+		// room listed in the token. Token-set drops happen AFTER
+		// the loop (shared with the ban gate): RemoveRoom shifts
+		// the stored slice in place and e.Rooms (from Verify)
+		// shares that backing array — mutating it mid-iteration
+		// would corrupt the remaining rooms.
+		if !sess.hasRoom(room) && sess.RoomCount() >= MaxRooms {
+			tokenDropped = append(tokenDropped, room)
+			failed = append(failed, restoreFail{room: room, overCap: true})
 			continue
 		}
 		srv.Hub.Join(room, sess)
 		rejoined = append(rejoined, room)
 	}
-	// Resume-entry hygiene (096, F4 mirror): drop the refused rooms
-	// from the presented token's stored set so a mint-failure
-	// fallback (presented token stays bound) does not re-attempt
-	// every reconnect. Deferred past the iteration — see above.
-	for _, room := range banDropped {
+	// Resume-entry hygiene (096 F4 mirror + sweep B5): drop the
+	// refused rooms (banned or over-cap) from the presented token's
+	// stored set so a mint-failure fallback (presented token stays
+	// bound) does not re-attempt every reconnect. Deferred past the
+	// iteration — see the aliasing note in the cap-gate comment.
+	for _, room := range tokenDropped {
 		reg.RemoveRoom(token, room)
 	}
 	// Retire tokens FIRST (item 47): mint the replacement, retire the
@@ -855,6 +875,17 @@ func (srv *Server) handleResume(sess *Session, token string) {
 			// the refusal is its failure) — riding resume
 			// machinery does NOT demote it to notice.
 			sess.SendError("You are banned from " + f.room + ".")
+			continue
+		}
+		if f.overCap {
+			// B5 copy choice (recorded): "Could not rejoin <room>
+			// (room limit)." — the generic line alone would hide
+			// the cause; a standalone /connect-style "You may join
+			// at most N rooms." would repeat N times. Notice
+			// severity per 090 (handled restore outcome, never
+			// alert). Period is explicit — endSentence would leave
+			// a ")"-final string unpunctuated.
+			sess.SendNotice("Could not rejoin " + f.room + " (room limit).")
 			continue
 		}
 		// Task 074: punctuation absorption — registry names are
