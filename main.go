@@ -122,16 +122,55 @@ func main() {
 // and the index — no per-asset list to maintain. no-cache (revalidate)
 // over no-store: navigation stays cheap. The /ws route is untouched —
 // no header leaks onto protocol responses.
+//
+// Security headers (sweep B8 + C2, task 113): the static surface
+// carries CSP + X-Frame-Options + X-Content-Type-Options via
+// setSecurityHeaders; /ws carries none of them (same 102 rule — a
+// header on a protocol response is a leak). Directory listings are
+// refused outright (see the /public/ handler).
 func buildMux(publicDir string, srvCore *core.Server) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.Handle("GET /ws", http.HandlerFunc(srvCore.ServeWS))
 	mux.HandleFunc("GET /public/", func(w http.ResponseWriter, r *http.Request) {
-		// Serve static assets without listing directories.
 		w.Header().Set("Cache-Control", "no-cache")
+		setSecurityHeaders(w)
+		// No directory listings (sweep B8): http.FileServer renders
+		// an "Index of" page for any path ending in "/" (and 301s a
+		// bare directory name into one). Files never end in "/", so
+		// subpath asset serving (the client loads
+		// /public/scripts.js) passes straight through — no
+		// hand-rolled file server, just the request refused at the
+		// edge with http.NotFound (no existence confirmation beyond
+		// what the slash itself implies).
+		if strings.HasSuffix(r.URL.Path, "/") {
+			http.NotFound(w, r)
+			return
+		}
 		http.StripPrefix("/public/", http.FileServer(http.Dir(publicDir))).ServeHTTP(w, r)
 	})
 	mux.HandleFunc("GET /{$}", serveIndex(&publicDir))
 	return mux
+}
+
+// securityHeadersCSP is the Content-Security-Policy on the static
+// surface (sweep C2). AUDITED against the live client (public/):
+// client.html loads only same-origin /public/styles.css and
+// /public/scripts.js — no inline <script>/<style>, no event-handler
+// attributes, no style="" attributes; scripts.js uses no eval/new
+// Function/innerHTML/insertAdjacentHTML/setAttribute("style") and no
+// data: URIs or external origins (el.style.x = ... CSSOM writes are
+// a CSP carve-out, not a violation); styles.css has no @import or
+// url(); the WebSocket derives from location.host (CSP3 treats
+// ws/wss as the http/https scheme equivalents of 'self'). The
+// suggested sweep policy holds with zero client changes.
+const securityHeadersCSP = "default-src 'self'; script-src 'self'"
+
+// setSecurityHeaders stamps the B8/C2 trio. Applied to /public/ and
+// the index only — never to /ws (102's precedent comment above).
+func setSecurityHeaders(w http.ResponseWriter) {
+	w.Header().Set("Content-Security-Policy", securityHeadersCSP)
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 }
 
 // serveIndex serves the client page, computed sockUrl included.
@@ -143,6 +182,7 @@ func serveIndex(publicDir *string) http.HandlerFunc {
 		// gymnastics — the old wss://host:port hardcoding was an
 		// audit finding and a gateway incompatibility.
 		w.Header().Set("Cache-Control", "no-cache") // task 102: same rule as /public/
+		setSecurityHeaders(w)                      // sweep B8 + C2: same trio as /public/
 		http.ServeFile(w, r, filepath.Join(*publicDir, "client.html"))
 	}
 }
