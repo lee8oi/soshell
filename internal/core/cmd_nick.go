@@ -47,12 +47,17 @@ func init() {
 			}
 
 			// Account names are held by their owner: refused for
-			// everyone else, fine for the caller's own account
-			// (case-variant of the current name — the own-account
-			// exception, FG-E).
+			// everyone else, fine for the caller's own account.
+			// The own-account exception keys on the session's LOGIN
+			// (sweep A2), never the display — a user who /nick'd
+			// away from their account name can still reclaim a
+			// case-variant of it, and only the genuinely
+			// authenticated owner gets the exception (EqualFold
+			// against the login is the identity test; guests carry
+			// no login, so their side never matches).
 			if c.Store.HasAccount(name) &&
 				!(c.Session.User().Authenticated() &&
-					strings.EqualFold(old, name)) {
+					strings.EqualFold(c.Session.LoginName(), name)) {
 				c.Session.SendError("That name is held by an account.")
 				return
 			}

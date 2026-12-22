@@ -75,8 +75,11 @@ func TestNickAccountGuards(t *testing.T) {
 	expectSilence(t, c, 150*time.Millisecond)
 
 	// Caller's own account: same-name is a notice (not a clash), a
-	// case-variant is accepted by the own-account exception.
-	sess.setUser(&User{Name: "alice", auth: true})
+	// case-variant is accepted by the own-account exception. The
+	// fixture binds the LOGIN (authedUser) — the exception is
+	// login-keyed (sweep A2); an authed session WITHOUT a login
+	// cannot prove ownership and is not this test's "own account".
+	sess.setUser(authedUser("alice"))
 	ctx.Dispatch("/nick alice", "")
 	if out := expectType(t, c, MsgInfo); out.Data["Text"] != "You are already known as alice." {
 		t.Fatalf("own same-name = %v", out.Data)
@@ -147,5 +150,75 @@ func TestNickRenameFlow(t *testing.T) {
 	}
 	if e.Name != "bob" || e.Auth {
 		t.Fatalf("resume entry = Name %q Auth %v, want bob/false", e.Name, e.Auth)
+	}
+}
+
+// TestNickReclaimsOwnAccountAfterDisplayChange (sweep A2, logic
+// fix): an authenticated owner who /nick'd away from their account
+// name can still reclaim a case-variant of their LOGIN — the
+// own-account exception keys on LoginName, not the display (the old
+// EqualFold(display, name) refused after any display change). The
+// reclaim emits the full first-choice bookkeeping (status, then the
+// room system line), and OTHER accounts' names stay refused,
+// case-variant included (authz unchanged).
+func TestNickReclaimsOwnAccountAfterDisplayChange(t *testing.T) {
+	srv, url, sessCh := orphanServer(t, func(sess *Session, store *UserStore) {})
+	if err := srv.Store.Register("alice", "hunter2-pass", "alice@example.com"); err != nil {
+		t.Fatalf("register alice: %v", err)
+	}
+	if err := srv.Store.Register("mallory", "hunter2-pass", "mallory@example.com"); err != nil {
+		t.Fatalf("register mallory: %v", err)
+	}
+
+	cA, sA := dialOrphan(t, url, sessCh)
+	defer func() { cA.Close(); sA.Close(1000) }()
+	sA.setUser(authedUser("alice"))
+	ctxA := NewCtx(sA, srv.Hub, srv.Store)
+
+	// In a room so the rename bookkeeping (system lines) exercises
+	// the same shape as a first-choice nick.
+	ctxA.Dispatch("/join alpha", "")
+	expectType(t, cA, MsgJoined)
+
+	// Display away from the account name (free name): status, then
+	// the room line — consumed so the reclaim reads strictly.
+	ctxA.Dispatch("/nick coolguy", "alpha")
+	if out := expectType(t, cA, MsgStatus); out.Data["Text"] != "coolguy" {
+		t.Fatalf("status after step 1 = %v", out.Data)
+	}
+	out := expectType(t, cA, MsgMessage)
+	if out.Data["Kind"] != "system" ||
+		out.Data["Text"] != "alice is now known as coolguy" {
+		t.Fatalf("step-1 rename line = %v", out.Data)
+	}
+
+	// THE A2 CASE: reclaim a CASE-VARIANT of the login while the
+	// display no longer matches it — must succeed (login-keyed
+	// exception), with the full bookkeeping.
+	ctxA.Dispatch("/nick ALICE", "alpha")
+	if out := expectType(t, cA, MsgStatus); out.Data["Text"] != "ALICE" {
+		t.Fatalf("reclaim status = %v", out.Data)
+	}
+	out = expectType(t, cA, MsgMessage)
+	if out.Data["Kind"] != "system" || out.Data["Room"] != "alpha" ||
+		out.Data["Text"] != "coolguy is now known as ALICE" {
+		t.Fatalf("reclaim rename line = %v", out.Data)
+	}
+
+	// Authz unchanged: another account's name is still refused —
+	// case-variant included — and the refusal leaves the display
+	// untouched.
+	ctxA.Dispatch("/nick MALLORY", "alpha")
+	if out := expectType(t, cA, MsgError); out.Data["Text"] != "That name is held by an account." {
+		t.Fatalf("other-account refusal = %q", out.Data)
+	}
+	if sA.Name() != "ALICE" {
+		t.Fatalf("display after refusal = %q, want ALICE", sA.Name())
+	}
+
+	// Login carried through both renames (092): identity intact.
+	if !sA.User().Authenticated() || sA.LoginName() != "alice" {
+		t.Fatalf("identity after renames: auth=%v login=%q",
+			sA.User().Authenticated(), sA.LoginName())
 	}
 }
