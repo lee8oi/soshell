@@ -85,15 +85,18 @@ func acceptKey(key string) string {
 type Option func(*upgradeConfig)
 
 type upgradeConfig struct {
-	maxMessage int64
+	maxRead  int64
+	maxWrite int64
 }
 
-// MaxMessage sets the maximum accepted message size in bytes.
-// Non-positive values leave the default (1 MiB) in place.
+// MaxMessage sets the maximum message size in BOTH directions.
+// Non-positive values leave the defaults in place: 16 KiB reads /
+// 1 MiB writes (defaultMaxRead / defaultMaxMessage — the split
+// introduced by sweep B11).
 func MaxMessage(n int64) Option {
 	return func(c *upgradeConfig) {
 		if n > 0 {
-			c.maxMessage = n
+			c.maxRead, c.maxWrite = n, n
 		}
 	}
 }
@@ -152,9 +155,9 @@ func Upgrade(w http.ResponseWriter, r *http.Request, opts ...Option) (*Conn, err
 		return nil, err
 	}
 
-	cfg := upgradeConfig{maxMessage: defaultMaxMessage}
+	cfg := upgradeConfig{maxRead: defaultMaxRead, maxWrite: defaultMaxMessage}
 	for _, opt := range opts {
 		opt(&cfg)
 	}
-	return newConn(netConn, brw.Reader, cfg.maxMessage), nil
+	return newConn(netConn, brw.Reader, cfg.maxRead, cfg.maxWrite), nil
 }

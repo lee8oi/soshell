@@ -243,7 +243,16 @@ func (c *Ctx) Dispatch(line, room string) {
 	}
 	cmd, ok := table[lower]
 	if !ok {
-		c.Session.SendError("Command not found: " + cmdName)
+		// Cap the reflected command name (sweep B11): args[0] is
+		// attacker-controlled — echo at most 32 runes (rune-safe,
+		// so the JSON never carries a split UTF-8 sequence). The
+		// table lookup above already consumed the full name; only
+		// this echo is bounded.
+		echo := cmdName
+		if r := []rune(echo); len(r) > 32 {
+			echo = string(r[:32]) + "..."
+		}
+		c.Session.SendError("Command not found: " + echo)
 		return
 	}
 	cmd.handler(c, room, args[1:])

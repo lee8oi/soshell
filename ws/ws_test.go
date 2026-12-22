@@ -262,7 +262,7 @@ func TestPingGetsPongEcho(t *testing.T) {
 }
 
 func TestWriteAfterCloseReturnsErrClosed(t *testing.T) {
-	conn := &Conn{conn: nopCloser{}, br: bufio.NewReader(nil), maxMessage: defaultMaxMessage}
+	conn := &Conn{conn: nopCloser{}, br: bufio.NewReader(nil), maxRead: defaultMaxMessage, maxWrite: defaultMaxMessage}
 	conn.closed = true
 	if err := conn.WriteMessage(TextMessage, []byte("x")); err != ErrClosed {
 		t.Errorf("WriteMessage after close = %v, want ErrClosed", err)
@@ -276,7 +276,7 @@ func TestWriteAfterCloseReturnsErrClosed(t *testing.T) {
 func TestClientModeControlFramesMasked(t *testing.T) {
 	// Wire-level: capture the frame a client Ping() puts on the socket.
 	disc := &captureConn{}
-	cc := &Conn{conn: disc, br: bufio.NewReader(strings.NewReader("")), maxMessage: defaultMaxMessage, client: true}
+	cc := &Conn{conn: disc, br: bufio.NewReader(strings.NewReader("")), maxRead: defaultMaxMessage, maxWrite: defaultMaxMessage, client: true}
 	if err := cc.Ping(); err != nil {
 		t.Fatalf("client ping: %v", err)
 	}
@@ -292,7 +292,7 @@ func TestClientModeControlFramesMasked(t *testing.T) {
 	}
 	// And the server-mode counterpart stays unmasked (server frames
 	// are never masked per RFC 6455).
-	sc := &Conn{conn: nopCloser{}, br: bufio.NewReader(strings.NewReader("")), maxMessage: defaultMaxMessage}
+	sc := &Conn{conn: nopCloser{}, br: bufio.NewReader(strings.NewReader("")), maxRead: defaultMaxMessage, maxWrite: defaultMaxMessage}
 	if err := sc.Ping(); err != nil {
 		t.Fatalf("server ping: %v", err)
 	}

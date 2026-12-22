@@ -159,7 +159,11 @@ func ClientHandshake(nc net.Conn, u *url.URL) (*Conn, error) {
 		nc.Close()
 		return nil, HandshakeError{"Sec-WebSocket-Accept mismatch"}
 	}
-	c := newConn(nc, br, defaultMaxMessage)
+	// Client conns keep the 1 MiB default in BOTH directions: the
+	// security boundary is the SERVER's read cap (sweep B11) — our
+	// client must still tolerate a full-size server frame and be
+	// able to drive an oversized frame at the server for tests.
+	c := newConn(nc, br, defaultMaxMessage, defaultMaxMessage)
 	c.client = true
 	return c, nil
 }

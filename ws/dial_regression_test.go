@@ -173,7 +173,7 @@ func TestClientDialTLSRejectsPlaintextScheme(t *testing.T) {
 // package's own error story, auditor-found).
 func TestDeadlinedWritePropagatesSetWriteDeadlineError(t *testing.T) {
 	disc := &failingDeadlineConn{}
-	c := &Conn{conn: disc, br: bufio.NewReader(strings.NewReader("")), maxMessage: defaultMaxMessage}
+	c := &Conn{conn: disc, br: bufio.NewReader(strings.NewReader("")), maxRead: defaultMaxMessage, maxWrite: defaultMaxMessage}
 	if err := c.Ping(); err == nil {
 		t.Fatal("Ping succeeded despite SetWriteDeadline failure")
 	}

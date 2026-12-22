@@ -21,7 +21,8 @@ relative `replace` directive.
   (`wss://` / `https://`, with a configurable `*tls.Config`;
   `ServerName` defaults from the URL host)
 * Configurable maximum message size on the server side:
-  `ws.Upgrade(w, r, ws.MaxMessage(bytes))` — default 1 MiB
+  `ws.Upgrade(w, r, ws.MaxMessage(bytes))` — defaults are split
+  (sweep B11): 16 KiB reads / 1 MiB writes
 
 Not supported: compression extensions (never negotiated).
 
@@ -60,7 +61,7 @@ conn, err := ws.ClientDial("ws://127.0.0.1:8080/ws", 5*time.Second)
 * The server side (`Upgrade`) is the production path; it performs the
   RFC 6455 opening handshake over `net/http` connections. Functional
   options (`ws.MaxMessage`) configure per-connection limits; the
-  default is 1 MiB.
+  defaults are 16 KiB reads / 1 MiB writes.
 * `ClientDial` is plaintext-only (`ws://` URLs) — a convenience for
   local tests and tooling. TLS dialing goes through `ClientDialTLS`,
   which composes `tls.Client` around the TCP connection before the

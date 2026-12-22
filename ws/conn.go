@@ -10,7 +10,24 @@ import (
 	"time"
 )
 
-const defaultMaxMessage = 1 << 20 // 1 MiB
+const (
+	// defaultMaxMessage bounds messages this side WRITES (outbound).
+	// Deliberately NOT lowered alongside the read limit (sweep B11):
+	// an inbound-tuned cap must never truncate an outbound frame —
+	// a large /who listing or fan-out broadcast still ships whole.
+	defaultMaxMessage = 1 << 20 // 1 MiB
+
+	// defaultMaxRead bounds messages this side READS (inbound,
+	// sweep B11): lowered 1 MiB -> 16 KiB (auditor band 8-16 KiB,
+	// picked at the top: the longest legitimate inbound payload is
+	// a chat line — 084 caps length at 1,000 code points, ≤4 KiB
+	// worst-case UTF-8 — or a command/JSON envelope, both well
+	// under). Refused BEFORE the payload buffer is allocated
+	// (readFrame checks the length header first). Under the
+	// command floor, not overlapping it: 084's length cap and
+	// 108's token bucket still apply above this transport bound.
+	defaultMaxRead = 16 << 10 // 16 KiB
+)
 
 // maxControlPayload is the RFC 6455 limit for control frame payloads.
 const maxControlPayload = 125
@@ -33,10 +50,11 @@ const controlWriteTimeout = 10 * time.Second
 // frames, so Ping, WriteMessage and Close may be called from any
 // goroutine.
 type Conn struct {
-	conn       net.Conn
-	br         *bufio.Reader
-	maxMessage int64
-	client     bool // true when operating as client: writes masked, reads unmasked
+	conn    net.Conn
+	br      *bufio.Reader
+	maxRead  int64 // inbound cap: readFrame + fragment reassembly
+	maxWrite int64 // outbound cap: WriteMessage
+	client   bool  // true when operating as client: writes masked, reads unmasked
 
 	// idleRefresh, when non-zero, is added to the current time to
 	// extend the read deadline whenever a ping or pong control frame is
@@ -55,8 +73,8 @@ type Conn struct {
 	priorWriteDeadline time.Time
 }
 
-func newConn(nc net.Conn, br *bufio.Reader, maxMessage int64) *Conn {
-	return &Conn{conn: nc, br: br, maxMessage: maxMessage}
+func newConn(nc net.Conn, br *bufio.Reader, maxRead, maxWrite int64) *Conn {
+	return &Conn{conn: nc, br: br, maxRead: maxRead, maxWrite: maxWrite}
 }
 
 // SetIdleRefresh arms control-frame deadline refreshes: after a
@@ -141,7 +159,7 @@ func (c *Conn) ReadMessage() (MessageType, []byte, error) {
 				return 0, nil, c.protocolViolation("continuation without initial frame")
 			}
 			pending = append(pending, payload...)
-			if int64(len(pending)) > c.maxMessage {
+			if int64(len(pending)) > c.maxRead {
 				return 0, nil, c.protocolViolation("message exceeds maximum size")
 			}
 			if final {
@@ -153,7 +171,7 @@ func (c *Conn) ReadMessage() (MessageType, []byte, error) {
 			}
 			pendingType = MessageType(opcode)
 			pending = payload
-			if int64(len(pending)) > c.maxMessage {
+			if int64(len(pending)) > c.maxRead {
 				return 0, nil, c.protocolViolation("message exceeds maximum size")
 			}
 			if final {
@@ -190,7 +208,7 @@ func (c *Conn) readFrame() (final bool, opcode byte, payload []byte, err error) 
 		length = int64(binary.BigEndian.Uint64(ext[:]))
 	}
 
-	if length > c.maxMessage {
+	if length > c.maxRead {
 		err = c.protocolViolation("frame exceeds maximum size")
 		return
 	}
@@ -228,7 +246,7 @@ func (c *Conn) WriteMessage(opcode MessageType, data []byte) error {
 		return c.protocolViolation("WriteMessage: invalid opcode")
 	}
 	return c.withWrite(func() ([]byte, error) {
-		if int64(len(data)) > c.maxMessage {
+		if int64(len(data)) > c.maxWrite {
 			return nil, c.protocolViolation("WriteMessage: message exceeds maximum size")
 		}
 		if c.client { // client->server frames must be masked (RFC 6455 §5.3)

@@ -26,8 +26,8 @@ func pipePair(t *testing.T) (server, client *Conn) {
 	t.Helper()
 	c1, c2 := net.Pipe()
 	t.Cleanup(func() { c1.Close(); c2.Close() })
-	server = newConn(c1, bufio.NewReader(c1), defaultMaxMessage)
-	client = newConn(c2, bufio.NewReader(c2), defaultMaxMessage)
+	server = newConn(c1, bufio.NewReader(c1), defaultMaxMessage, defaultMaxMessage)
+	client = newConn(c2, bufio.NewReader(c2), defaultMaxMessage, defaultMaxMessage)
 	client.client = true
 	return server, client
 }
