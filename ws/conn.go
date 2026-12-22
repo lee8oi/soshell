@@ -208,7 +208,12 @@ func (c *Conn) readFrame() (final bool, opcode byte, payload []byte, err error) 
 		length = int64(binary.BigEndian.Uint64(ext[:]))
 	}
 
-	if length > c.maxRead {
+	// length < 0: a 64-bit length with the top bit set casts
+	// NEGATIVE (audit F3) — it would sail past the comparison below
+	// and panic at the allocation. Reject it here, alongside the
+	// over-limit check and BEFORE any allocation, on the same
+	// protocolViolation/1002 path.
+	if length < 0 || length > c.maxRead {
 		err = c.protocolViolation("frame exceeds maximum size")
 		return
 	}

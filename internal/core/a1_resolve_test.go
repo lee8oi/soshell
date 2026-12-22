@@ -3,8 +3,8 @@
  * login match — a guest display can never shadow an authenticated
  * login — and must refuse (never arbitrarily pick) an ambiguous
  * display-name match. Single unambiguous display matches behave
- * exactly as before. Covers /kick, /deop and /ban call sites plus
- * the /deop absent-op record path.
+ * exactly as before. Covers /kick, /deop, /ban and /op call sites
+ * plus the /deop absent-op record path.
  */
 package core
 
@@ -132,6 +132,37 @@ func TestResolveAmbiguousDisplayRefused(t *testing.T) {
 	if b := srv.Store.Ban("alpha"); len(b.Names) != 0 || len(b.IPs) != 0 {
 		t.Fatalf("refused /ban still wrote a record: %+v", b)
 	}
+}
+
+// TestOpAmbiguousDisplayRefused (implementation audit F6): /op shares
+// MemberByAny with /kick//ban//deop — pinned there, but the /op call
+// site lacked its own refusal test. Two guests squat one display,
+// no account matches: the founder's /op must refuse with the
+// ambiguity error, write no op record, and eject nobody.
+func TestOpAmbiguousDisplayRefused(t *testing.T) {
+	srv, url, sessCh := orphanServer(t, func(sess *Session, store *UserStore) {})
+
+	cA, _, ctxA := dialJoin(t, url, sessCh, srv, "alpha", "alice", "10.0.0.1")
+	defer cA.Close()
+	cG1, _, _ := dialNamed(t, url, sessCh, srv, "alpha", "dup", "", "10.0.0.2")
+	defer cG1.Close()
+	cG2, _, _ := dialNamed(t, url, sessCh, srv, "alpha", "dup", "", "10.0.0.3")
+	defer cG2.Close()
+
+	ctxA.Dispatch("/op dup", "alpha")
+	if out := expectType(t, cA, MsgError); out.Data["Text"] != "Ambiguous name. Use the account name." {
+		t.Fatalf("/op refusal = %q", out.Data["Text"])
+	}
+
+	// No op record was written and nobody was ejected.
+	if ops := srv.Store.OpList("alpha"); len(ops) != 0 {
+		t.Fatalf("refused /op wrote an op record: %v", ops)
+	}
+	if got := srv.Hub.RoomCount("alpha"); got != 3 {
+		t.Fatalf("room count = %d, want 3 (all still present)", got)
+	}
+	expectNoLeft(t, cG1, 300*time.Millisecond)
+	expectNoLeft(t, cG2, 300*time.Millisecond)
 }
 
 // TestResolveSingleDisplayUnchanged: a lone display match resolves

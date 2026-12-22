@@ -7,8 +7,11 @@
 package main
 
 import (
+	"bufio"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -73,6 +76,76 @@ func TestSecurityHeadersAndNoListing(t *testing.T) {
 	for _, h := range []string{"Content-Security-Policy", "X-Frame-Options"} {
 		if got := rec.Header().Get(h); got != "" {
 			t.Fatalf("/ws leaked %s: %q", h, got)
+		}
+	}
+}
+
+// TestUpgrade101CarriesNoSecurityHeaders (implementation audit F6):
+// the comment above promises the trio is absent from a SUCCESSFUL
+// 101 upgrade — structurally so, because ws.Upgrade writes the
+// response raw after Hijack and bypasses the mux — but only the
+// rejection path was pinned. This drives a real handshake through
+// the production wiring (buildMux -> ServeWS -> Upgrade) and reads
+// the raw response headers off the wire: none of CSP / XFO / XCTO
+// may appear on the 101.
+func TestUpgrade101CarriesNoSecurityHeaders(t *testing.T) {
+	store, err := core.OpenUserStore(filepath.Join(t.TempDir(), "users.json"))
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	mux := buildMux("public", &core.Server{Hub: core.NewHub(), Store: store})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	host := strings.TrimPrefix(ts.URL, "http://")
+	nc, err := net.Dial("tcp", host)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer nc.Close()
+
+	req := "GET /ws HTTP/1.1\r\n" +
+		"Host: " + host + "\r\n" +
+		"Upgrade: websocket\r\n" +
+		"Connection: Upgrade\r\n" +
+		"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+		"Sec-WebSocket-Version: 13\r\n\r\n"
+	if _, err := nc.Write([]byte(req)); err != nil {
+		t.Fatalf("handshake write: %v", err)
+	}
+
+	br := bufio.NewReader(nc)
+	status, err := br.ReadString('\n')
+	if err != nil {
+		t.Fatalf("status read: %v", err)
+	}
+	if !strings.Contains(status, "101") {
+		t.Fatalf("upgrade status = %q, want 101", status)
+	}
+	headers := map[string]string{}
+	for {
+		line, err := br.ReadString('\n')
+		if err != nil {
+			t.Fatalf("header read: %v", err)
+		}
+		if line == "\r\n" {
+			break
+		}
+		if kv := strings.SplitN(line, ":", 2); len(kv) == 2 {
+			headers[strings.ToLower(strings.TrimSpace(kv[0]))] = strings.TrimSpace(kv[1])
+		}
+	}
+	// Sanity: this is a REAL successful handshake (the accept key
+	// came back) — the absence claim below is about a live 101,
+	// not an error path that happens to lack the trio.
+	if headers["sec-websocket-accept"] == "" {
+		t.Fatal("101 response missing Sec-WebSocket-Accept — not a real upgrade")
+	}
+	for _, h := range []string{
+		"content-security-policy", "x-frame-options", "x-content-type-options",
+	} {
+		if v, ok := headers[h]; ok {
+			t.Fatalf("101 upgrade leaked %s: %q", h, v)
 		}
 	}
 }

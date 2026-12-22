@@ -106,3 +106,51 @@ func TestMintBoundsRegistry(t *testing.T) {
 		t.Fatal("mid-life token was evicted")
 	}
 }
+
+// TestEvictionProtectsVerifySlidExpiry (implementation audit F6):
+// Verify's expiry slide must protect a token from soonest-expiry
+// eviction — a slid token is no longer the victim even though it was
+// minted FIRST. Pin-only: the eviction logic is correct on read; this
+// fails if a regression ever evicts against pre-slide expiries (or
+// drops the slide). Same clock-injection shape as
+// TestMintBoundsRegistry above.
+func TestEvictionProtectsVerifySlidExpiry(t *testing.T) {
+	r := newTokenRegistry(nil) // no store: persist is a no-op
+	r.entryCap = 2
+
+	now := time.Now()
+	r.setClock(func() time.Time { return now })
+
+	a, err := r.Mint("user", false, nil)
+	if err != nil {
+		t.Fatalf("mint a: %v", err)
+	}
+	now = now.Add(time.Minute)
+	b, err := r.Mint("user", false, nil)
+	if err != nil {
+		t.Fatalf("mint b: %v", err)
+	}
+	now = now.Add(time.Minute)
+
+	// Slide A: its expiry jumps to now+TTL — strictly LATER than
+	// B's (B was last touched at mint). Without the slide A is the
+	// soonest-expiring entry and the next Mint evicts it.
+	if _, ok := r.Verify(a); !ok {
+		t.Fatal("token A vanished before the eviction")
+	}
+
+	// At cap: the insert must evict B (now soonest), never the
+	// verify-slid A.
+	if _, err := r.Mint("user", false, nil); err != nil {
+		t.Fatalf("mint c: %v", err)
+	}
+	if got := tokenCount(r); got != 2 {
+		t.Fatalf("registry size = %d, want capped at 2", got)
+	}
+	if _, ok := r.Verify(a); !ok {
+		t.Fatal("verify-slid token was the eviction victim")
+	}
+	if _, ok := r.Verify(b); ok {
+		t.Fatal("stale (never-slid) token survived the eviction")
+	}
+}

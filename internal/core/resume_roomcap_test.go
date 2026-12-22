@@ -240,6 +240,17 @@ func TestResumeCapDropsPresentedToken(t *testing.T) {
 		t.Fatalf("presented token rooms = %v, want empty (all dropped)", e.Rooms)
 	}
 
+	// F4 pin (implementation audit): the mint-failure resume ran
+	// handleResume's else-branch Unclaim — the single-flight claim
+	// taken by VerifyAndClaim at resume entry must be released, so
+	// a LATER present of this live token still restores (Verify
+	// above ignores claims and cannot see a stranded one). If the
+	// else-branch regressed, the claim would stay set here and this
+	// call — the first genuine post-resume present — must fail.
+	if _, ok := store.Tokens.VerifyAndClaim(tok2); !ok {
+		t.Fatal("claim stranded by the mint-failure resume: VerifyAndClaim refused a live token")
+	}
+
 	// The session's real eight memberships survived the capped
 	// resume (Hub.Join was never called for the s-rooms; the
 	// r-rooms were joined before the gate existed in this flow).
