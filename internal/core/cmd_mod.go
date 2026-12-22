@@ -137,6 +137,19 @@ func init() {
 				c.Session.SendError("The founder cannot be kicked.")
 				return
 			}
+			// Op-vs-op protection (owner ruling 21 Dec): ops are
+			// peers — an op cannot kick a peer op holding the same
+			// room's op record; only the founder or a global admin
+			// may act on an op (the founder guard's exception
+			// precedent above). The durable record decides; a
+			// roleless room's empty record never matches. Guests
+			// hold no login, so they can never be an op.
+			if member.LoginName() != "" &&
+				c.Store.IsOp(target, member.LoginName()) &&
+				!c.isFounder(target) && !c.isGlobalAdmin() {
+				c.Session.SendError("The op cannot be kicked.")
+				return
+			}
 			if !ejectMember(c, target, member,
 				"kicked by "+c.Session.Name()) {
 				c.Session.SendError("No such member.")
@@ -229,6 +242,19 @@ func init() {
 			if f := c.Store.Founder(target); f != "" && name != "" &&
 				strings.EqualFold(f, name) && !c.isGlobalAdmin() {
 				c.Session.SendError("The founder cannot be banned.")
+				return
+			}
+			// Op-vs-op protection (owner ruling 21 Dec): same
+			// guard as /kick, covering BOTH target shapes — the
+			// single `name` carries the account identity in each
+			// (the live member's lowercased login; the offline
+			// known-account args[0]), so durably banning an
+			// absent op is refused too. Founder/GA may still
+			// ban an op; a guest target leaves name empty and
+			// can never be an op.
+			if name != "" && c.Store.IsOp(target, name) &&
+				!c.isFounder(target) && !c.isGlobalAdmin() {
+				c.Session.SendError("The op cannot be banned.")
 				return
 			}
 			// Durable record in ONE lock scope (audit F2): the
