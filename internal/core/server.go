@@ -762,9 +762,9 @@ func (srv *Server) keepalive(sess *Session, conn *ws.Conn, stop <-chan struct{})
 // without the reissue would be the connect-time mint that this
 // handler retires — leaving the client holding a dead token and
 // turning every later resume into reject-churn. On mint failure
-// the presented token stays bound and nothing is deleted
-// (issueResumeToken's best-effort semantics: a live token beats a
-// dead one).
+// the presented token stays bound, nothing is deleted, and the
+// sweep-B6 claim is released (issueResumeToken's best-effort
+// semantics: a live token beats a dead one).
 //
 // ORDERING (item 47): token retirement (mint + Delete + persist)
 // completes BEFORE any client-visible frame (login/status/message/
@@ -789,11 +789,18 @@ func (srv *Server) handleResume(sess *Session, token string) {
 	if token == "" || reg == nil {
 		return
 	}
-	e, ok := reg.Verify(token)
+	// Verify-and-claim (sweep B6): the claim lands in the same
+	// critical section as the verify, so a concurrent second
+	// presenter of this token fails outright — one identity, one
+	// binding. The claim is released by the retirement Delete below
+	// (success) or Unclaim on the mint-failure path; there is no
+	// early return between here and that release.
+	e, ok := reg.VerifyAndClaim(token)
 	if !ok {
-		// Presented but rejected: notify (sendEnqueue routes via the
-		// writer goroutine; single-writer discipline intact), then fall
-		// back to the fresh-guest session as before.
+		// Presented but rejected (unknown, expired, or claimed by a
+		// concurrent resume): notify (sendEnqueue routes via the
+		// writer goroutine; single-writer discipline intact), then
+		// fall back to the fresh-guest session as before.
 		sess.SendError("Session could not be restored; connecting as guest.")
 		return
 	}
@@ -879,8 +886,11 @@ func (srv *Server) handleResume(sess *Session, token string) {
 	// Retire tokens FIRST (item 47): mint the replacement, retire the
 	// presented token and the connect-mint, persist — all complete
 	// before any client-visible frame is enqueued. Mint-failure path
-	// unchanged: on failure the presented token stays bound and
-	// nothing is deleted (after == token skips the Deletes).
+	// unchanged: on failure the presented token stays bound, nothing
+	// is deleted (after == token skips the Deletes), and the sweep-B6
+	// claim is released via Unclaim — the entry stays live and
+	// unconsumed (mint failure beats claim), only the single-flight
+	// lock drops.
 	var reissue *Outbound
 	if f := sess.mintResumeToken(reg); f != nil {
 		reissue = f
@@ -890,6 +900,8 @@ func (srv *Server) handleResume(sess *Session, token string) {
 		if old != "" && old != token && old != after {
 			reg.Delete(old)
 		}
+	} else {
+		reg.Unclaim(token)
 	}
 	// Client-visible frames AFTER retirement. Wire order: login /
 	// status / "resumed" once, then per-room joined + userjoin in

@@ -60,6 +60,15 @@ type TokenRegistry struct {
 	// soonest-expiring entry when full. Zero = defaultTokenCap.
 	// Tests set a small value directly (same package).
 	entryCap int
+	// claims is the single-flight side map (sweep B6): token hash ->
+	// claimed, set by VerifyAndClaim while a resume is in flight and
+	// released by Delete (success) or Unclaim (mint failure). Memory
+	// only — never persisted; a restart clears it along with every
+	// in-flight claim (the process that held them is gone). Entries
+	// themselves are untouched by a claim, so RemoveRoom/Rename keep
+	// working mid-resume and the 097 copy-on-write Rooms discipline
+	// is unchanged.
+	claims map[string]bool
 }
 
 // newTokenRegistry builds a registry over store (nil allowed for tests
@@ -67,6 +76,7 @@ type TokenRegistry struct {
 func newTokenRegistry(store *UserStore) *TokenRegistry {
 	return &TokenRegistry{
 		entries:  map[string]ResumeEntry{},
+		claims:   map[string]bool{},
 		store:    store,
 		now:      time.Now,
 		entryCap: defaultTokenCap,
@@ -164,6 +174,58 @@ func (r *TokenRegistry) Verify(token string) (ResumeEntry, bool) {
 		_ = r.persist()
 	}
 	return e, ok && !expired
+}
+
+// VerifyAndClaim is Verify's single-flight sibling (sweep B6): on a
+// successful verify it ALSO claims the token in the SAME critical
+// section, so a concurrent second presenter of the same token fails
+// outright instead of binding the identity twice (the double-Verify
+// race: both connections pass Verify before either retires). The
+// claim is the memory-only side map — the ENTRY is untouched, so the
+// 097 copy-on-write Rooms discipline is unchanged, RemoveRoom's
+// mint-failure drop pass keeps working mid-resume, and expiry
+// sliding matches Verify (a mint failure leaves the token exactly as
+// a plain Verify would have). handleResume pairs every claim with
+// Delete (success) or Unclaim (failure) before returning. Verify
+// itself stays a pure read — assertion callers must never consume
+// what they check.
+func (r *TokenRegistry) VerifyAndClaim(token string) (ResumeEntry, bool) {
+	key := hashToken(token)
+	r.mu.Lock()
+	if r.claims[key] {
+		// Another resume is mid-flight on this token: refuse the
+		// duplicate presenter (same guest-fallback path as an
+		// unknown token — no oracle difference).
+		r.mu.Unlock()
+		return ResumeEntry{}, false
+	}
+	e, ok := r.entries[key]
+	expired := ok && r.now().After(e.Expiry)
+	if ok && !expired {
+		e.Expiry = r.now().Add(tokenTTL)
+		r.entries[key] = e
+		r.claims[key] = true
+	}
+	if expired {
+		delete(r.entries, key)
+	}
+	r.mu.Unlock()
+	if expired {
+		_ = r.persist()
+	}
+	return e, ok && !expired
+}
+
+// Unclaim releases a VerifyAndClaim claim WITHOUT touching the entry
+// — the mint-failure path: the token stays live and unconsumed (a
+// live token beats a dead one), only the single-flight lock drops, so
+// a later reconnect can still present it. No persist: nothing
+// durable changed.
+func (r *TokenRegistry) Unclaim(token string) {
+	key := hashToken(token)
+	r.mu.Lock()
+	delete(r.claims, key)
+	r.mu.Unlock()
 }
 
 // AddRoom appends room to the token's stored room set (join order,
@@ -278,7 +340,12 @@ func (r *TokenRegistry) Rename(token, name string) {
 	_ = r.persist()
 }
 
-// Delete removes the token if present and persists.
+// Delete removes the token if present and persists. The single-flight
+// claim (sweep B6) is cleared in the same critical section whether or
+// not the entry was present; persistence still runs only for an
+// actual removal — an absent-key Delete remains a true no-op (which
+// is exactly what handleResume's post-claim retirement Delete is on
+// paths where the entry is already gone).
 func (r *TokenRegistry) Delete(token string) {
 	key := hashToken(token)
 	r.mu.Lock()
@@ -286,6 +353,7 @@ func (r *TokenRegistry) Delete(token string) {
 	if ok {
 		delete(r.entries, key)
 	}
+	delete(r.claims, key)
 	r.mu.Unlock()
 	if ok {
 		_ = r.persist()
