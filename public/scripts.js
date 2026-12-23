@@ -866,14 +866,20 @@
 			// broadcast) takes the remainder after the FIRST
 			// occurrence — mirrors the greeting's composition,
 			// §5 quirk row (a stored "Topic: x" greets as
-			// "Topic: Topic: x" and parses back to "Topic: x");
-			// "Topic cleared" resets to the empty state. No other
-			// line shape matches — chat and non-topic system copy
-			// never touch the header.
+			// "Topic: Topic: x" and parses back to "Topic: x") —
+			// then strips the set-broadcast's " — set by <name>"
+			// attribution so the header holds the topic only
+			// (owner-approved 23 Dec, task 122; greetings carry
+			// no suffix and are unaffected). "Topic cleared"
+			// resets to the empty state. No other line shape
+			// matches — chat and non-topic system copy never
+			// touch the header.
 			if (data.Kind === "system" && data.Room) {
 				if (text.indexOf("Topic: ") === 0) {
+					var topicVal = text.slice(text.indexOf("Topic: ") + 7);
+					var attr = topicVal.indexOf(" — set by ");
 					setRoomTopic(data.Room,
-						text.slice(text.indexOf("Topic: ") + 7));
+						attr === -1 ? topicVal : topicVal.slice(0, attr));
 				} else if (text.indexOf("Topic cleared") === 0) {
 					setRoomTopic(data.Room, "");
 				}
