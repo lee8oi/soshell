@@ -912,7 +912,16 @@ func (srv *Server) handleResume(sess *Session, token string) {
 	sess.SendStatus(u.Name)
 	sess.SendMessage("system", "Session resumed. Welcome back, "+u.Name)
 	for _, room := range rejoined {
-		sess.sendEnqueue(Outbound{Type: MsgJoined, Data: map[string]string{"Room": room}})
+		// Topic hydration on resume (design/topic-header §3):
+		// the joined Data gains Topic iff a topic is set —
+		// absence-means-nothing, same discipline as Reason 094 /
+		// Sev 090. The LIVE /join ack deliberately does NOT carry
+		// this key (§8.3: greeting-only there, no double-fire).
+		joined := map[string]string{"Room": room}
+		if tp := srv.Store.GetTopic(room); tp != "" {
+			joined["Topic"] = tp
+		}
+		sess.sendEnqueue(Outbound{Type: MsgJoined, Data: joined})
 		srv.Hub.BroadcastTyped(room, Outbound{Type: MsgUserJoin, Data: map[string]string{
 			"Room": room, "User": u.Name}}, nil)
 	}

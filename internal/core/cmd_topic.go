@@ -43,11 +43,18 @@ func init() {
 			// Durable (task 092): topics ride the atomic-JSON store
 			// and outlive room emptiness + restart. VIEW IS NEVER
 			// GATED — reading the topic is universal (093).
+			// Wire (design/topic-header §3, task 120): the info
+			// frame gains Room ALWAYS (080 routing — the answer
+			// lands in the asking room's tab; the client skips
+			// Room as a line key) plus Topic when set. The
+			// no-topic answer keeps its Text form and gains Room
+			// too; Topic stays absent when unset (absence-means-
+			// nothing, Reason 094 / Sev 090 discipline).
 			if len(args) == 0 {
 				if t := c.Store.GetTopic(target); t != "" {
-					c.Session.SendInfo(map[string]string{"Topic": t})
+					c.Session.SendInfo(map[string]string{"Room": target, "Topic": t})
 				} else {
-					c.Session.SendInfo(map[string]string{"Text": "No topic set."})
+					c.Session.SendInfo(map[string]string{"Room": target, "Text": "No topic set."})
 				}
 				return
 			}
