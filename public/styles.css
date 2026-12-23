@@ -369,6 +369,30 @@ html {
 .leave-btn:hover {
 	background: var(--bg-3);
 }
+/* Room topic header (design/topic-header §1; task 121): panel
+   furniture between the Leave control and the log — ALWAYS visible
+   (owner §8.1: empty state "No topic set", constant row height, no
+   layout shift on set/clear). Neutral chrome tokens only (--fg-2 on
+   --bg-1, --fs-meta, hairline --border edge) — same discipline as
+   .leave-btn above, so the axe text-contrast floor carries over by
+   construction. One-line clamp keeps 160 runes from stacking; the
+   full text rides the title tooltip (decorative duplication, set
+   from textContent state). Not interactive, no transitions (instant
+   text swap — reduced-motion respected by construction); NOT a live
+   region (owner §8.2: changes announce via the room log's system
+   line). */
+.topic-header {
+	color: var(--fg-2);
+	background: var(--bg-1);
+	border-bottom: 1px solid var(--border);
+	padding: var(--space-1) var(--space-3);
+	font-family: var(--font-sans);
+	font-size: var(--fs-meta);
+	line-height: var(--lh-chrome);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
 /* §10 jump-to-latest pill (item 55; first --shadow-pill consumer —
    value eyeballed live per item 49's flag). */
 .jump-pill {

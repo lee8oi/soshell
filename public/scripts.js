@@ -193,6 +193,17 @@
 			sendLine("/part " + room);
 		});
 		panel.appendChild(leave);
+		// Room topic header (design/topic-header §1; task 121):
+		// always-visible panel furniture between Leave and the log —
+		// plain div, NO ARIA role, NO aria-live (owner §8.2: the
+		// room log's polite system line announces changes), no new
+		// focusable (tablist floor untouched). textContent only;
+		// empty state per owner §8.1. Full per-panel state rides the
+		// rec below, like badge/unread.
+		var header = document.createElement("div");
+		header.className = "topic-header";
+		header.textContent = "No topic set";
+		panel.appendChild(header);
 		var log = document.createElement("div");
 		log.className = "msg-log";
 		// aria-live is owned by activateTab (§11: active panel only).
@@ -205,12 +216,27 @@
 		var rec = {
 			id: id, kind: "room", title: room,
 			btn: btn, panel: panel, log: log, badge: badge,
-			unread: 0, mention: false, room: room
+			unread: 0, mention: false, room: room,
+			topicHeader: header, topic: ""
 		};
 		tabs[id] = rec;
 		tabOrder.push(id);
 		watchScroll(rec);
 		return rec;
+	}
+
+	// Topic header hydration (design/topic-header §2; task 121):
+	// whichever SERVER frame arrives sets the Room panel's header
+	// state — textContent only (server text never becomes markup),
+	// empty state "No topic set" when unset/absent (owner §8.1),
+	// title tooltip carries the full text for the one-line clamp.
+	// Client-authored sends never reach here (no Room fabrication).
+	function setRoomTopic(room, topic) {
+		var t = tabs[roomTabId(room)];
+		if (!t || !t.topicHeader) { return; }
+		t.topic = topic || "";
+		t.topicHeader.textContent = t.topic || "No topic set";
+		t.topicHeader.title = t.topic; // empty = no tooltip
 	}
 
 	function removeRoomTab(room) {
@@ -833,6 +859,25 @@
 			// carries Room in this branch (byte-identical for all
 			// old system traffic).
 			var text = data.Text || "";
+			// Topic parse (design/topic-header §2; task 121): a
+			// Kind:"system" line Room-tagged to a panel hydrates
+			// that panel's header BEFORE rendering (render itself
+			// is untouched). "Topic: " prefix (join greeting + set
+			// broadcast) takes the remainder after the FIRST
+			// occurrence — mirrors the greeting's composition,
+			// §5 quirk row (a stored "Topic: x" greets as
+			// "Topic: Topic: x" and parses back to "Topic: x");
+			// "Topic cleared" resets to the empty state. No other
+			// line shape matches — chat and non-topic system copy
+			// never touch the header.
+			if (data.Kind === "system" && data.Room) {
+				if (text.indexOf("Topic: ") === 0) {
+					setRoomTopic(data.Room,
+						text.slice(text.indexOf("Topic: ") + 7));
+				} else if (text.indexOf("Topic cleared") === 0) {
+					setRoomTopic(data.Room, "");
+				}
+			}
 			appendLine("msg" + (data.Kind === "system" ? " system" : ""),
 				text, data.Room ? "room:" + data.Room : "status",
 				null, "system-info");
@@ -856,6 +901,14 @@
 			// handler) and is SKIPPED when rendering — it is the
 			// routing key, not a line. Absent -> Status as before.
 			var target = data.Room ? "room:" + data.Room : "status";
+			// Topic hydration (§2 matrix, /topic query row; task
+			// 121): a Topic key sets that room's header. The
+			// no-topic answer ({Text, Room}) deliberately does NOT
+			// touch it (§4 — nothing to clear that the always-
+			// visible empty state doesn't already show).
+			if (data.Room && data.Topic) {
+				setRoomTopic(data.Room, data.Topic);
+			}
 			Object.keys(data).forEach(function (k) {
 				if (k === "Room") { return; }
 				appendLine("msg info", k === "Text" ? data[k] : k + ": " + data[k],
@@ -937,6 +990,15 @@
 				"status", null, "presence");
 			// Live room tab: created on join, activated for the user.
 			ensureRoomTab(data.Room);
+			// Topic hydration (§2 matrix, resume row; task 121):
+			// the Topic key rides RESUME acks only (120's wire).
+			// Absent — live join (greeting fills it one frame
+			// later, §8.3), topicless resume, or an old server —
+			// resets to the empty state: correct-by-refresh both
+			// directions (stale text from before the disconnect
+			// cannot survive a rejoin whose topic was cleared
+			// while away).
+			setRoomTopic(data.Room, data.Topic);
 			currentRoom = data.Room;
 			activateTab(roomTabId(data.Room));
 			// Task 073: joined acks observed while restoring form the
